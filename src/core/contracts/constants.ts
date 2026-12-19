@@ -165,6 +165,11 @@ export const PIPE_EOF_GRACE_MS = 250;
 // D-1337-EXIT-SETTLE-1: the most time the pipe drain may take after exit, so a survivor that keeps writing cannot hold the call.
 export const PIPE_DRAIN_MAX_MS = 2000;
 export const DB_TIMEOUT_MS = 5000; // ADR-0002, PRD §4
+// D-C03-JOURNAL-1: the most time a tool reply waits for its journal row (entries/server journalBounded). A cold
+// append (writer boot, open, one WAL fsync) measures about 1 s and a warm one is one fsync, so 3000 waits out a
+// healthy writer with room; it sits below DB_TIMEOUT_MS, so a store write-lock stall is cut here, before the
+// writer's busy rejection can turn the reply into an error. The bound ends the wait, never the write.
+export const JOURNAL_TIMEOUT_MS = 3000;
 // D-1401-SPOOL-1 (#1401): a hook process waits at most this long for the write lock, then puts the write in the
 // project spool. The host kills a hook at HOOK_TIMEOUT_MS, so a hook never waits DB_TIMEOUT_MS.
 export const HOOK_BUSY_MS = 250;
@@ -751,6 +756,9 @@ export function D8_ORPHAN_MOVE_FAILED(detail: string, cause: string): string { r
 export const DOCTOR_TOOL_NAME = "ctx_doctor"; // the one tool whose reply survives a failed journal write
 export const UPGRADE_TOOL_NAME = "ctx_upgrade"; // with ctx_doctor, an in-process call whose row open runs every step (D-1457-INPROC-DEFER-4)
 export function JOURNAL_SKIPPED_LINE(cause: string): string { return `Journal row for this call skipped: ${cause}`; }
+// D-C03-JOURNAL-1: the cause line when the reply stopped waiting at JOURNAL_TIMEOUT_MS. The writer thread keeps
+// its insert, so the row can still land; the line says the reply did not wait for it, as the doctor line does.
+export function JOURNAL_TIMEOUT_LINE(ms: number): string { return `the journal write did not finish in ${ms} ms`; }
 export function D9_INDEX_DETAIL(sources: number, chunks: number): string { return `${sources} sources, ${chunks} chunks indexed`; }
 
 // Plugin root and git-checkout upgrade (impl/07 §1, §6; ADR-0010, ADR-0011).

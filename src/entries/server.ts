@@ -11,7 +11,7 @@ import { getAdapter } from "../adapters/table.ts";
 import { AGENT_IDS, type AgentId } from "../core/contracts/agents.ts";
 import {
   HOST_PID_ENV, HOST_SESSION_ENV, HOST_SESSION_META, INTERNAL_ERROR_LINE, NODE_MIN, OWNER_STOP_EXT, OWNERS_DIR_NAME, PROJECTS_DIR_NAME, RUN_SESSION_PREFIX, SERVER_KEY, TOOLS_TTL_MS,
-  UPGRADE_STOP_DELAY_MS, DOCTOR_TOOL_NAME, JOURNAL_SKIPPED_LINE, ROOTS_TIMEOUT_MS, VSCODE_WORKSPACE_VAR, WORKSPACE_FOLDER_FLAG,
+  UPGRADE_STOP_DELAY_MS, DOCTOR_TOOL_NAME, JOURNAL_SKIPPED_LINE, JOURNAL_TIMEOUT_MS, JOURNAL_TIMEOUT_LINE, ROOTS_TIMEOUT_MS, VSCODE_WORKSPACE_VAR, WORKSPACE_FOLDER_FLAG,
 } from "../core/contracts/constants.ts";
 import { CtxError } from "../core/contracts/errors.ts";
 import type { DbHandle, ProjectContext, ToolContext, ToolReply } from "../core/contracts/types.ts";
@@ -368,6 +368,34 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
     await writer.append(db.path, ownCallRow(project, ctx, name, reply));
   }
 
+  // D-C03-JOURNAL-1: the rejection journalBounded raises when the wait runs out. A symbol, so no journal
+  // failure can be mistaken for it in the dispatch catch below.
+  const JOURNAL_TIMED_OUT: unique symbol = Symbol("journal-timed-out");
+
+  // D-C03-JOURNAL-1: journal() with the wait bounded at JOURNAL_TIMEOUT_MS. Every hop of journal() settles
+  // only when a worker thread answers (the after-reply build's settled(), the writer's append), and a thread
+  // that stalls without exiting - a disk stall, a wedged checkpoint - answers never, so an unbounded await
+  // holds the tool reply for good; a write-lock stall answers only with the busy rejection, which turns a
+  // good reply into an error. The race ends the wait, never the write: the writer thread keeps its insert
+  // and the row can still land, and a failure the abandoned write reaches later is swallowed on the write
+  // promise itself, so it never surfaces as an unhandled rejection.
+  async function journalBounded(project: ProjectContext, ctx: ToolContext, name: string, reply: ToolReply): Promise<void> {
+    const write = journal(project, ctx, name, reply);
+    write.catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        write,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(JOURNAL_TIMED_OUT), JOURNAL_TIMEOUT_MS);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
   // §5 steps 5-7: stateless dispatch; ToolContext is built fresh from each request.
   function dispatch(server: McpServer, tool: RegisteredTool<unknown>) {
     return async (input: unknown, req: ServerContext) => {
@@ -458,14 +486,16 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
         }
         if (resolved !== undefined) {
           try {
-            await journal(resolved, ctx, tool.name, reply);
+            await journalBounded(resolved, ctx, tool.name, reply);
             // D-1457-AFTER-REPLY-1, D-1524-RETENTION-SET-1: a pending state index and the first open's retention run
             // after this reply, on a worker thread.
             buildAfterReply(resolved.dbPath, (err) => console.error("context-mode: after-reply store step: " + (err instanceof Error ? err.message : String(err))));
           } catch (err) {
+            // D-C03-JOURNAL-1: the wait ran out. The reply goes out for every tool, with the same skipped line
+            // the doctor path below uses; the write itself was not cancelled and its row can still land.
             // D-ORPHAN-WAL-1, ADR-0010 "doctor always answers": a doctor reply that cannot be journaled stays the
             // reply, with one line that says the row was skipped. Every other tool returns the failure.
-            reply = tool.name === DOCTOR_TOOL_NAME ? { ...reply, text: reply.text + "\n" + JOURNAL_SKIPPED_LINE(errorReply(err).text) } : errorReply(err);
+            reply = err === JOURNAL_TIMED_OUT || tool.name === DOCTOR_TOOL_NAME ? { ...reply, text: reply.text + "\n" + JOURNAL_SKIPPED_LINE(err === JOURNAL_TIMED_OUT ? JOURNAL_TIMEOUT_LINE(JOURNAL_TIMEOUT_MS) : errorReply(err).text) } : errorReply(err);
           }
         }
       }
