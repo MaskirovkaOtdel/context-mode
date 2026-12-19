@@ -215,7 +215,7 @@ export interface ScoredCandidate extends Candidate {
 // M4 tool inputs (impl/06 §4-§6; zod schemas in src/core/tools/registry.ts). Handlers take (input, ctx: ToolContext), D-M4-arch-3.
 export interface CtxResumeInput { session?: string; seq?: number; }
 export interface CtxStatsInput {} // no fields; any key is STATS_UNKNOWN_FIELD_LINE
-export interface CtxPurgeInput { session?: string; source?: string; project?: boolean; } // exactly one (impl/06 §6 step 1)
+export interface CtxPurgeInput { session?: string; source?: string; project?: boolean; dryRun?: boolean; } // exactly one scope (impl/06 §6 step 1); dryRun only reports (D-G7-PURGE-DRYRUN-1)
 
 // tools-ops (impl/07 §0, A-T1; ADR-0010, ADR-0011)
 export type DoctorCheckId = "D1" | "D2" | "D3" | "D4" | "D5" | "D5b" | "D6" | "D7" | "D8" | "D9" | "D10" | "D11";

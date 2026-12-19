@@ -5,6 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod/v4";
 import {
   PURGE_BUSY_LINE,
+  PURGE_DRY_RUN_SUMMARY,
   PURGE_MANY_SCOPES_LINE,
   PURGE_NO_SCOPE_LINE,
   PURGE_SCOPES,
@@ -25,6 +26,7 @@ export const ctxPurgeSchema = z.object({
   session: z.string().optional(),
   source: z.string().optional(),
   project: z.boolean().optional(),
+  dryRun: z.boolean().optional(),
 }, { error: unknownField }).strict();
 
 function reply(text: string, isError: boolean): ToolReply {
@@ -71,6 +73,47 @@ function purgeScope(db: DbHandle, scope: PurgeScope, input: CtxPurgeInput): numb
   return changes(raw, "DELETE FROM events") + chunks + changes(raw, "DELETE FROM sources");
 }
 
+// D-G7-PURGE-DRYRUN-1: what purgeScope WOULD delete for one scope, counted with the same table
+// set purgeScope sums (events + chunks + sources), plus the stored content bytes (event body
+// lengths + the matched sources' bytes_total). Read-only: no withWrite, no DELETE anywhere.
+function countScope(db: DbHandle, scope: PurgeScope, input: CtxPurgeInput): { rows: number; bytes: number } {
+  const raw = db.raw;
+  const count = (sql: string, ...args: Array<string | number>): number =>
+    Number((raw.prepare(sql).get(...args) as { n: number }).n);
+  const sum = (sql: string, ...args: Array<string | number>): number =>
+    Number((raw.prepare(sql).get(...args) as { n: number | null }).n ?? 0);
+  if (scope === "session") {
+    const session = input.session as string;
+    const events = count("SELECT COUNT(*) AS n FROM events WHERE session_id = ?", session);
+    const bytes = sum("SELECT COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) AS n FROM events WHERE session_id = ?", session)
+      + sum("SELECT COALESCE(SUM(bytes_total), 0) AS n FROM sources WHERE session_id = ?", session);
+    if (raw.prepare("SELECT 1 FROM sources WHERE session_id = ? LIMIT 1").get(session) === undefined) return { rows: events, bytes };
+    const chunks = count("SELECT COUNT(*) AS n FROM chunks WHERE source_id IN (SELECT id FROM sources WHERE session_id = ?)", session);
+    const sources = count("SELECT COUNT(*) AS n FROM sources WHERE session_id = ?", session);
+    return { rows: events + chunks + sources, bytes };
+  }
+  if (scope === "source") {
+    // Same pick as purgeScope: a handle counts its one source, a label counts every source with it.
+    const pick = pickSource(db, input.source as string, false);
+    if (pick.via === "handle" && pick.id !== null) {
+      const chunks = count("SELECT COUNT(*) AS n FROM chunks WHERE source_id = ?", pick.id);
+      const bytes = sum("SELECT COALESCE(SUM(bytes_total), 0) AS n FROM sources WHERE id = ?", pick.id);
+      return { rows: chunks + 1, bytes };
+    }
+    const label = pick.label;
+    const chunks = count("SELECT COUNT(*) AS n FROM chunks WHERE source_id IN (SELECT id FROM sources WHERE label = ?)", label);
+    const sources = count("SELECT COUNT(*) AS n FROM sources WHERE label = ?", label);
+    const bytes = sum("SELECT COALESCE(SUM(bytes_total), 0) AS n FROM sources WHERE label = ?", label);
+    return { rows: chunks + sources, bytes };
+  }
+  const events = count("SELECT COUNT(*) AS n FROM events");
+  const chunks = count("SELECT COUNT(*) AS n FROM chunks");
+  const sources = count("SELECT COUNT(*) AS n FROM sources");
+  const bytes = sum("SELECT COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) AS n FROM events")
+    + sum("SELECT COALESCE(SUM(bytes_total), 0) AS n FROM sources");
+  return { rows: events + chunks + sources, bytes };
+}
+
 // PRD §4: SQLITE_BUSY past the node:sqlite timeout is the busy line; no added retry loop.
 function isBusy(err: unknown): boolean {
   const code = (err as { errcode?: unknown } | null)?.errcode;
@@ -85,6 +128,11 @@ async function handler(input: CtxPurgeInput, ctx: ToolContext): Promise<ToolRepl
   try {
     const db = await openDb(ctx.project, { inCall: true }); // D-1457-INPROC-DEFER-4
     try {
+      // D-G7-PURGE-DRYRUN-1: a dry run only counts; the delete path below is untouched.
+      if (input.dryRun === true) {
+        const { rows, bytes } = countScope(db, scope, input);
+        return reply(PURGE_DRY_RUN_SUMMARY(rows, bytes, scope), false);
+      }
       // Steps 2 and 6: one BEGIN IMMEDIATE; withWrite commits or rolls back.
       const rows = withWrite(db, (h) => purgeScope(h, scope, input));
       return reply(PURGE_SUMMARY(rows, scope), false); // steps 7-8

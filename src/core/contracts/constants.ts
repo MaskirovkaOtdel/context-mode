@@ -612,6 +612,12 @@ export const PURGE_BUSY_LINE = "ctx_purge: database busy — try again."; // no 
 export function PURGE_SUMMARY(rows: number, scope: (typeof PURGE_SCOPES)[number]): string {
   return `ctx_purge: deleted ${rows} rows (scope: ${scope}). This cannot be undone.`;
 }
+// D-G7-PURGE-DRYRUN-1 (Loop-G G-7): the dry-run report. Bytes are the stored content the purge
+// would remove (event bodies + source bytes_total), not the on-disk file size: a purge frees no
+// file space without VACUUM (the #1424 family), and the line must not claim otherwise.
+export function PURGE_DRY_RUN_SUMMARY(rows: number, bytes: number, scope: (typeof PURGE_SCOPES)[number]): string {
+  return `ctx_purge: dry run - would delete ${rows} rows (about ${bytes} bytes of stored content, scope: ${scope}). Nothing was deleted.`;
+}
 
 // decision rows and the reserved search label (ADR-0009 §8.2, DECISIONS-r6 D3, DEVIATIONS D-M4-arch-5)
 export const DECISION_SOURCE = "decision"; // reserved ctx_search source label and its chunk source label
