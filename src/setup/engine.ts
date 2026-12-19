@@ -53,13 +53,20 @@ const V1_HOOK_MARK = "context-mode hook";
 
 export type AgentStatus = "PASS" | "FAIL" | "SKIPPED";
 export interface Change { file?: string; path?: string; before?: unknown; after?: unknown; command?: string[]; }
-export interface Check { name: string; ok: boolean; warn?: boolean; detail?: string; overheadP95Ms?: number; wallP95Ms?: number; bareP95Ms?: number; }
+export interface Check { name: string; ok: boolean; warn?: boolean; detail?: string; overheadP95Ms?: number; wallP95Ms?: number; bareP95Ms?: number;
+  /** B2: the fix line for this check when it is not the setup command (a gate's own command or instruction). */
+  fix?: string;
+  /** B2: this check fails on a host setting setup only reads, so no Fix line may name setup for it. */
+  noSetupFix?: boolean; }
 export interface AgentResult {
   id: AgentId; status: AgentStatus; reason?: string; v1: V1Finding[]; changes: Change[]; checks: Check[]; rolledBack?: boolean;
   /** OPEN-ITEMS H8, #1335: the host CLI file setup and doctor ran for this agent (absolute PATH file that passed the check). */
   bin?: string;
   /** D-R54-OC-PLUGINS-DIR-1: the fix line when it is not the setup command. */
   fix?: string;
+  /** B2: the FAIL is a read-only gate's (gemini, pi, vscode, zcode settings): setup reads the same setting and
+   *  fails the same way, so the CLI prints no Fix line for it and offers no setup run. */
+  noSetupFix?: boolean;
 }
 export interface SetupResult { exitCode: number; agents: AgentResult[]; backupDir?: string; error?: string; }
 export interface SetupOptions extends SetupContext {
@@ -1374,12 +1381,13 @@ async function nativeResult(row: CheckRow, ctx: SetupContext, apply?: { run: Run
   } else res.checks = await verifyRow(nativeRow(row, n), ctx, listed && (() => ({ check: listed, status: undefined })));
   if (n.hookTrust) res.checks = withHookTrust(res.checks, hooks, !!apply?.dryRun);
   const gate = n.format === "extension" ? extensionGate(n, ctx, workspaceOff) : undefined;
-  res.checks = withHookGate(res.checks, gate?.detail);
-  if (n.format === "json") res.checks = withHookGate(res.checks, hookGate);
+  res.checks = withHookGate(res.checks, gate?.detail, gate ? { fix: gate.fix, noSetupFix: gate.fix === undefined } : undefined);
+  if (n.format === "json") res.checks = withHookGate(res.checks, hookGate, { noSetupFix: true }); // hookGate names the host's own update command; setup cannot run it
   const bad = res.checks.filter((c) => !c.ok);
   if (bad.length) {
     res.status = "FAIL"; res.reason = bad.map((c) => `${c.name}: ${c.detail}`).join("; ");
     if (bad.length === 1 && gate?.fix) res.fix = gate.fix;
+    if (bad.length === 1 && bad[0].noSetupFix && res.fix === undefined) res.noSetupFix = true;
     if (apply && !apply.dryRun && res.changes.length) { apply.run.rollback(row.id, ctx.env); res.rolledBack = true; }
   }
   return res;
@@ -1497,10 +1505,12 @@ function geminiGate(n: NativePlugin, ctx: SetupContext, workspaceOff: boolean): 
   return geminiSettingsGate(ctx.env, ctx.home, process.cwd(), version);
 }
 
-/** hook-registered says FAIL when a host setting stops the installed hooks. */
-function withHookGate(checks: Check[], detail: string | undefined): Check[] {
+/** hook-registered says FAIL when a host setting stops the installed hooks. The gate's mark travels with the
+ *  check: its own fix, or noSetupFix when the gate names no fix (a read-only gate: setup reads the same host
+ *  setting, fails the same way, and a "Fix: context-mode setup" line would loop). */
+function withHookGate(checks: Check[], detail: string | undefined, mark?: { fix?: string; noSetupFix?: boolean }): Check[] {
   if (detail === undefined) return checks;
-  return checks.map((c) => c.name === "hook-registered" ? { name: c.name, ok: false, detail } : c);
+  return checks.map((c) => c.name === "hook-registered" ? { name: c.name, ok: false, detail, ...(mark?.fix ? { fix: mark.fix } : {}), ...(mark?.noSetupFix ? { noSetupFix: true } : {}) } : c);
 }
 
 const UNTRUSTED_FIX = CODEX_UNTRUSTED_FIX;
@@ -1579,11 +1589,11 @@ async function verifyRow(row: CheckRow, ctx: SetupContext, list: () => ListState
   if (row.copilotSettings) checks.push(await copilotEnabledCheck(row, ctx));
   checks.push(hookRunsCheck(row, env), hookSeenCheck(row, dataRootOf(env, ctx.home)), skillsCheck(row, ctx.pkgDir));
   // D-NI-PI-GATE-1: a packages[] extensions filter keeps pi from loading the listed package's hooks.
-  if (row.id === "pi") return withHookGate(checks, piSettingsGate(env, ctx.home, ctx.pkgDir, process.cwd()));
+  if (row.id === "pi") return withHookGate(checks, piSettingsGate(env, ctx.home, ctx.pkgDir, process.cwd()), { noSetupFix: true });
   // D-NI-VSCODE-GATE-1: chat.useHooks false, a hookFilesLocations that drops ~/.copilot/hooks, or a managed policy keeps VS Code from running the hook file.
-  if (row.id === "vscode") return withHookGate(checks, vscodeSettingsGate(env, ctx.home, process.cwd()));
+  if (row.id === "vscode") return withHookGate(checks, vscodeSettingsGate(env, ctx.home, process.cwd()), { noSetupFix: true });
   // D-NI-ZCODE-GATE-1: one key zcode's schema rejects makes it drop the whole config.json, hooks included.
-  return row.id === "zcode" ? withHookGate(checks, zcodeConfigGate(ctx.home)) : checks;
+  return row.id === "zcode" ? withHookGate(checks, zcodeConfigGate(ctx.home), { noSetupFix: true }) : checks;
 }
 
 // ---------- apply, backup, rollback ----------
@@ -1870,6 +1880,7 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
   const readsList = needsBin || (dryRun && (row.listCommand?.reader === "codex-mcp-get" || row.id === "opencode"));
   let down: string | undefined;
   let gateFix: string | undefined; // #1546: the host's own fix when its setting is the one bad check
+  let gateNoSetupFix = false; // B2: the one bad check is a read-only gate's, so the FAIL gets no setup fix line
   const verifyList = (): ListState => { const s = listState(row, ctx); down = s.broken; return s; };
   try {
     const ls = readsList ? list() : { status: undefined, check: undefined, broken: undefined };
@@ -1921,7 +1932,7 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
     res.checks = await verifyRow(row, ctx, verifyList);
     // #1539, #1546: a first link goes through this path, not nativeResult, so the gemini and qwen gates run here too.
     const gate = row.nativePlugin?.format === "extension" ? extensionGate(row.nativePlugin, ctx, false) : undefined;
-    res.checks = withHookGate(res.checks, gate?.detail);
+    res.checks = withHookGate(res.checks, gate?.detail, gate ? { fix: gate.fix, noSetupFix: gate.fix === undefined } : undefined);
     if (plan.refresh.length) { // the re-check: a copy that is still old after the host's update
       const w = copyWarn(row, ctx.pkgDir, refreshNotes);
       if (w) res.checks = res.checks.map((c) => (c.name === "copy" ? w : c));
@@ -1932,7 +1943,8 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
     // setup never edits. A rollback would leave no MCP entry and a Fix: line that says setup again (a loop).
     const keep = bad.length === 1 && bad[0].name === "hook-registered" ? fixLineOf(row) : undefined;
     if (keep) return { ...res, status: "FAIL", reason: `${bad[0].name}: ${bad[0].detail}`, fix: keep };
-    if (bad.length === 1) gateFix = gate?.fix;
+    if (bad.length === 1) gateFix = gate?.fix ?? bad[0].fix;
+    if (bad.length === 1 && bad[0].noSetupFix) gateNoSetupFix = true;
     if (bad.length) throw new Error(bad.map((c) => `${c.name}: ${c.detail}`).join("; "));
   } catch (e) {
     const fix = fixLineOf(row) ?? gateFix; // before the rollback: it reads the files as setup left them
@@ -1943,7 +1955,7 @@ async function setupRow(row: CheckRow, ctx: SetupContext, run: Run, dryRun: bool
     const reason = left.length ? `${(e as Error).message}; to finish the rollback, run: ${left.join("; ")}` : (e as Error).message;
     const gone = qwenGone(row, ctx); // D-1467-QWEN-LINK-GONE-1: the link qwen refused points into a dir that is gone
     if (gone) return { ...res, status: "FAIL", reason: `${reason}; ${gone.reason}`, rolledBack: true, fix: gone.fix };
-    return { ...res, status: "FAIL", reason, rolledBack: true, ...(fix ? { fix } : {}) };
+    return { ...res, status: "FAIL", reason, rolledBack: true, ...(fix ? { fix } : gateNoSetupFix ? { noSetupFix: true } : {}) };
   }
   return res;
 }
@@ -1990,7 +2002,7 @@ export async function runDoctor(opts: SetupOptions): Promise<SetupResult> {
       else {
         res.checks = await verifyRow(row, ctx, list);
         const bad = res.checks.filter((c) => !c.ok);
-        if (bad.length) { res.status = "FAIL"; res.reason = bad.map((c) => `${c.name}: ${c.detail}`).join("; "); const fix = fixLineOf(row); if (fix) res.fix = fix; }
+        if (bad.length) { res.status = "FAIL"; res.reason = bad.map((c) => `${c.name}: ${c.detail}`).join("; "); const fix = fixLineOf(row); if (fix) res.fix = fix; else if (bad.length === 1 && bad[0].noSetupFix) res.noSetupFix = true; }
       }
     }
     agents.push(res);

@@ -57,7 +57,9 @@ function table(agents: readonly AgentResult[]): string {
 }
 
 function failLines(agents: readonly AgentResult[]): string[] {
-  return agents.filter((a) => a.status === "FAIL").map((a) => `FAIL ${a.id}: ${a.reason ?? "failed"}. Fix: ${a.fix ?? fixFor(a.id)}`);
+  // B2: a noSetupFix FAIL (a read-only gate's) prints no Fix line at all - setup reads the same host setting
+  // and fails the same way; the gate detail in the reason already names the user edit.
+  return agents.filter((a) => a.status === "FAIL").map((a) => `FAIL ${a.id}: ${a.reason ?? "failed"}.${a.fix ? ` Fix: ${a.fix}` : a.noSetupFix ? "" : ` Fix: ${fixFor(a.id)}`}`);
 }
 
 function verboseLines(agents: readonly AgentResult[]): string[] {
@@ -349,7 +351,7 @@ async function doctor(ui: Ui): Promise<number> {
   const p = ui.clack;
   if (!p || code === EXIT_OK) return code;
   let worst = code;
-  for (const a of res.agents.filter((x) => x.status === "FAIL" && x.fix === undefined)) { // a.fix: setup cannot fix it
+  for (const a of res.agents.filter((x) => x.status === "FAIL" && x.fix === undefined && !x.noSetupFix)) { // a.fix: a non-setup fix; a.noSetupFix: a read-only gate setup cannot fix either - neither gets a setup offer
     const ok = await p.confirm({ message: `Fix ${a.id} now? (runs ${fixFor(a.id)})`, initialValue: true });
     if (p.isCancel(ok)) return EXIT_SIGINT;
     if (!ok) continue;
