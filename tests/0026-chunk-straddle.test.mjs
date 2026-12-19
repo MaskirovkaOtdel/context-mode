@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chunkText } from "../src/core/index/chunk.ts";
 import { ftsInsert, ftsQuery } from "../src/core/store/fts.ts";
+import { sourceText } from "../src/core/store/ordered-read.ts";
 import { openDb, closeDb } from "../src/core/store/db.ts";
 import { MAX_CHUNK_BYTES } from "../src/core/contracts/constants.ts";
 
@@ -58,6 +59,42 @@ describe("E-4: a token straddling the chunk cut survives whole in one chunk", ()
       assert.ok(hits.length >= 1, "full spelling returned no hit");
       assert.equal(hits[0].sourceId, id);
       assert.equal(hits[0].full, true, "hit is a genuine all-terms match in one chunk, so full must be set");
+    } finally {
+      closeDb(db);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("ordered read round-trips straddling content byte for byte (no blank line inserted at a backed-off cut)", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cm-straddle-rt-"));
+    const project = {
+      projectKey: "2".repeat(16),
+      projectDir: join(root, "projects", "2".repeat(16)),
+      dbPath: join(root, "projects", "2".repeat(16), "context.db"),
+      worktree: root,
+      containmentRoot: root,
+      agent: "claude-code",
+      source: "env:CLAUDE_PROJECT_DIR",
+    };
+    const db = await openDb(project);
+    try {
+      // Multi-line single block (no blank lines), lines like the D-1372 corpus: the cap cut lands
+      // mid-line and the back-off moves it to a token start inside the line.
+      const lines = [];
+      for (let i = 0; i < 400; i++) lines.push(`ORDLINE ${String(i).padStart(4, "0")} status=${i % 3 === 0 ? "closed" : "open"} owner=team-${i % 7}`);
+      const text = lines.join("\n"); // no trailing newline: a block span ends at its last line's end
+      const id = ftsInsert(db, {
+        projectKey: project.projectKey, sessionId: "s1", worktree: root, agent: "claude-code",
+        kind: "content", label: "ordered.log", bytes: 0, chunkCount: 0, createdAt: Date.now(),
+      }, chunkText(text, "text"));
+      assert.equal(sourceText(db, id), text, "the pages put together are the stored text, byte for byte");
+      // And the one-line straddle shape itself.
+      const line = straddlingLine(18);
+      const id2 = ftsInsert(db, {
+        projectKey: project.projectKey, sessionId: "s1", worktree: root, agent: "claude-code",
+        kind: "content", label: "one-line.log", bytes: 0, chunkCount: 0, createdAt: Date.now(),
+      }, chunkText(line, "text"));
+      assert.equal(sourceText(db, id2), line);
     } finally {
       closeDb(db);
       rmSync(root, { recursive: true, force: true });

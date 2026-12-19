@@ -326,6 +326,28 @@ function cutPoint(src: string, start: number, end: number, scratch: Uint8Array):
   return { end: start + r.read, written: r.written };
 }
 
+// D-E4-CHUNK-1: a code-point cut that lands inside a token (a maximal run of non-space characters)
+// leaves that token whole in NO chunk: the porter table holds its two halves and a trigram phrase
+// MATCH needs every trigram in one row, so the token's full spelling is unfindable (long
+// identifiers, hashes, URLs, minified lines). When the straddling token fits in one window, the
+// cut backs off to the token's start and the token goes whole into the next chunk. A token that
+// reaches back to the window start, or is longer than the window (a pathological unbroken run),
+// keeps the hard cut at the cap: no chunk ever exceeds the cap, and chunks stay a partition of
+// the input (no overlap, no dropped bytes), so ordered-read reconstruction is unaffected. The
+// scans are bounded by the window: backward no further than `start`, forward no further than
+// windowBytes characters past the token start (a longer token is over the cap in bytes too).
+function tokenBackOff(src: string, start: number, cutEnd: number, windowBytes: number): number {
+  if (cutEnd <= start || cutEnd >= src.length) return cutEnd;
+  if (isSpace(src[cutEnd - 1]) || isSpace(src[cutEnd])) return cutEnd;
+  let tokenStart = cutEnd;
+  while (tokenStart > start && !isSpace(src[tokenStart - 1])) tokenStart -= 1;
+  if (tokenStart === start) return cutEnd;
+  let tokenEnd = cutEnd;
+  while (tokenEnd < src.length && !isSpace(src[tokenEnd]) && tokenEnd - tokenStart <= windowBytes) tokenEnd += 1;
+  if (tokenEnd < src.length && !isSpace(src[tokenEnd])) return cutEnd;
+  return utf8Bytes(src.slice(tokenStart, tokenEnd)) <= windowBytes ? tokenStart : cutEnd;
+}
+
 // Steps 3-5: greedy merge of blocks into chunks of at most MAX_CHUNK_BYTES. A merged chunk is the
 // input span from its first block to its last, so the text between blocks stays as written.
 // "text" blocks are not merged: each blank-line block is its own chunk (DEVIATIONS D-M2-T6-1).
@@ -379,14 +401,18 @@ function merge(src: string, blocks: Span[], join: boolean, cap: number, lineCut:
         }
         wide ??= new Uint8Array(MAX_CHUNK_BYTES);
         const big = cutPoint(src, start, lineEnd, wide);
-        emit(start, big.end, big.written);
-        start = big.end;
-        bytes -= big.written;
+        const bigEnd = tokenBackOff(src, start, big.end, big.written);
+        const bigW = bigEnd === big.end ? big.written : utf8Bytes(src.slice(start, bigEnd));
+        emit(start, bigEnd, bigW);
+        start = bigEnd;
+        bytes -= bigW;
         continue;
       }
-      emit(start, cut.end, cut.written);
-      start = cut.end;
-      bytes -= cut.written;
+      const end = tokenBackOff(src, start, cut.end, cut.written);
+      const w = end === cut.end ? cut.written : utf8Bytes(src.slice(start, end));
+      emit(start, end, w);
+      start = end;
+      bytes -= w;
     }
     if (start >= b.end) continue; // the whole block went out as whole lines
     cur = { start, end: b.end };

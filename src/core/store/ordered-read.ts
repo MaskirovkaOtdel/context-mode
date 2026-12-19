@@ -9,16 +9,23 @@ function bytes(s: string): number {
   return Buffer.byteLength(s, "utf8");
 }
 
+function endsBlank(s: string): boolean {
+  const c = s[s.length - 1];
+  return c === " " || c === "\t" || c === "\f" || c === "\r";
+}
+
 /** The stored text of a source: chunks are spans of it, so they join with nothing, except after a block end (a chunk
- * that is neither line-ended nor a full-size cut of a long line), where the chunker dropped the blank-line gap; that
- * gap comes back as one blank line. */
+ * that is neither line-ended, blank-ended nor a full-size cut of a long line), where the chunker dropped the
+ * blank-line gap; that gap comes back as one blank line. A token-boundary cut (D-E4-CHUNK-1) ends with the blank
+ * that precedes the backed-off token, so it reads as a cut, not a block end; the price is that a block whose last
+ * line itself ends in a blank loses its gap on read-back - a whitespace-only loss. */
 export function sourceText(db: DbHandle, id: number): string {
   const rows = db.raw.prepare("SELECT body FROM chunks WHERE source_id = ? ORDER BY CAST(ord AS INTEGER)").all(id) as unknown as Array<{ body: string }>;
   const parts: string[] = [];
   for (let i = 0; i < rows.length; i++) {
     const body = rows[i].body;
     parts.push(body);
-    if (i + 1 < rows.length && !body.endsWith("\n") && bytes(body) < MAX_CHUNK_BYTES - 3) parts.push("\n\n");
+    if (i + 1 < rows.length && !body.endsWith("\n") && !endsBlank(body) && bytes(body) < MAX_CHUNK_BYTES - 3) parts.push("\n\n");
   }
   return parts.join("");
 }

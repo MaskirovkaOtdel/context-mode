@@ -2718,10 +2718,14 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
           const sha = (t) => createHash("sha256").update(t).digest("hex");
           const c = ctxFor(root);
           await ctxIndex.handler({ content: ORDERED_LINES + "\n" + Array.from({ length: 700 }, (_, i) => "w" + i).join(" "), source: "ordered-log" }, c);
+          // Golden sizes/hashes re-pinned for D-E4-CHUNK-1: cuts now back off to a straddling
+          // token's start, so chunk boundaries (and therefore hit snippets/pages) move. The new
+          // replies were verified by eye: whole lines only, the 0417 line and w650 both found,
+          // no blank-line corruption from the ordered read.
           const golden = [
-            [{ queries: ["ORDLINE 0417 closed"], source: "ordered-log" }, 2527, "a39e8368b94e984731ea3a6e7eaeb6ca3e71ab26df9d8af5bf5018d0164ea7be"],
-            [{ queries: ["ORDLINE 0417 closed"], source: "ordered-log", offset: 3 }, 4096, "d0693d360cbe140aac0d6d925eafd814c2310f8e6a44f9cc56e19ae734818564"],
-            [{ queries: ["ORDLINE 0417 closed", "w650"] }, 2980, "9dcef037516b4b262a491051f256bf375113eb0342a6f278218357e6e7b69833"],
+            [{ queries: ["ORDLINE 0417 closed"], source: "ordered-log" }, 2498, "7b5c91a8595c5e9a2104e5ebc76c3e25befe7c8952d2e02e272f0f11fc2c6aa6"],
+            [{ queries: ["ORDLINE 0417 closed"], source: "ordered-log", offset: 3 }, 4080, "2401f14d22fc96734e86b91b789fb9dfa44a95905f53bdfeaa2ab9767f491578"],
+            [{ queries: ["ORDLINE 0417 closed", "w650"] }, 2951, "7ed5aa5032a63739d22b5ef0f34957ada68e21a70745c2b5c480bdca6723f9e5"],
           ];
           for (const [args, size, hash] of golden) {
             const r = await ctxSearch.handler(args, c);
