@@ -2825,7 +2825,7 @@ describe("ADR-0010 ctx_upgrade tool", { concurrency: CONC }, () => {
   // own update command; an old release-branch entry becomes the npm spec the agent's updater follows.
   for (const [agent, cmd] of [
     ["claude-code", "claude plugin marketplace update context-mode && claude plugin update context-mode@context-mode"],
-    ["codex", "codex plugin marketplace upgrade context-mode"],
+    ["codex", "codex plugin marketplace upgrade context-mode && context-mode setup --agents codex"],
     ["gemini", "gemini extensions update context-mode"],
     ["qwen", "qwen extensions update context-mode"],
     ["pi", "pi update --extensions"],
@@ -2833,7 +2833,7 @@ describe("ADR-0010 ctx_upgrade tool", { concurrency: CONC }, () => {
     ["copilot-cli", "npm i -g context-mode && context-mode setup --agents copilot-cli"],
     ["vscode", "npm i -g context-mode && context-mode setup --agents vscode"],
     ["kiro", "npm i -g context-mode && context-mode setup --agents kiro"],
-    ["zcode", "npm i -g context-mode && context-mode setup --agents zcode"],
+    ["zcode", "zcode plugins update context-mode@context-mode"],
   ]) {
     test(`[M5] upgrade/native-update-command ${agent} (#1309)`, async (t) => {
       const home = tmp(t);
