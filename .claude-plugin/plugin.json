@@ -31,7 +31,9 @@
     "context-mode": {
       "command": "node",
       "args": [
-        "${CLAUDE_PLUGIN_ROOT}/start.mjs"
+        "${CLAUDE_PLUGIN_ROOT}/plugins/claude-code/server.mjs",
+        "--agent",
+        "claude-code"
       ]
     }
   },

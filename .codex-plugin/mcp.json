@@ -1,12 +1,13 @@
 {
   "mcpServers": {
     "context-mode": {
+      "args": [
+        "./plugins/claude-code/server.mjs",
+        "--agent",
+        "codex"
+      ],
       "command": "node",
-      "args": ["./start.mjs"],
       "cwd": ".",
-      "env": {
-        "CONTEXT_MODE_PLATFORM": "codex"
-      },
       "default_tools_approval_mode": "approve"
     }
   }
