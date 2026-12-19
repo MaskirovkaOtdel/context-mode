@@ -41,6 +41,16 @@ if (db !== null) try {
     }
     for (const s of w.retention) db.prepare(s.sql).run(...s.args);
     db.exec("COMMIT");
+    // D-1424-RETENTION-1 (#1424): a retention run returns its freed pages (store/cleanup.ts vacuumIfBloated,
+    // same rule), after the COMMIT - VACUUM cannot run inside the transaction. Best-effort: a failed reclaim
+    // leaves the freelist for the next run and never fails the build.
+    if (w.retention.length > 0) {
+      try {
+        const pages = db.prepare("PRAGMA page_count").get().page_count;
+        const free = db.prepare("PRAGMA freelist_count").get().freelist_count;
+        if (pages > 0 && free * 4 > pages) db.exec("VACUUM");
+      } catch { /* the deletes stand; reclaim retries next run */ }
+    }
   } catch (err) {
     if (db.isTransaction) db.exec("ROLLBACK");
     throw err;

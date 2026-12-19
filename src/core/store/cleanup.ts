@@ -35,11 +35,17 @@ const DELETE_SOURCES = "DELETE FROM sources WHERE id IN (SELECT id FROM " + GONE
 // Step 4 (D-R4-RETENTION-1: the source bytes and the line units' bytes): after the step 2 ids, the oldest accessed_ts
 // first while the bytes left are over the cap, the same sources the one-by-one loop took.
 // b: the bytes of each id left (a line unit whose source is gone still counts in the total, as before).
+// D-1424-RETENTION-1 (#1424): the total is MAX(the content sum, the file's own page bytes). The content sum
+// counts only sources + line_units, but a stored output also sits in chunks, chunks_tri and events, so the
+// counted total ran far below the file (2.24x under-count measured on a representative store) and the cap
+// tripped only once the file was already past a gigabyte. Page bytes are the store's real size, freelist
+// included: left_bytes then estimates what stays on disk as the oldest sources go. A store whose fabricated
+// bytes_total overstate a tiny file keeps the old behaviour - the content sum is the larger side there.
 // `where`: which sources the cap may take (D-1559-RETENTION-SESSION-1: under a live owner, only the cold sessions').
 const sizeCap = (where: string): string => `WITH b AS (SELECT id, SUM(n) AS n FROM (
     SELECT id, bytes_total AS n FROM sources UNION ALL SELECT source_id, LENGTH(CAST(body AS BLOB)) FROM line_units
   ) WHERE id NOT IN (SELECT id FROM ${GONE}) GROUP BY id),
-t AS (SELECT COALESCE(SUM(n), 0) AS total FROM b)
+t AS (SELECT MAX(COALESCE((SELECT SUM(n) FROM b), 0), COALESCE((SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()), 0)) AS total)
 INSERT INTO ${GONE} SELECT id FROM (
   SELECT s.id AS id, t.total - COALESCE(SUM(b.n)
     OVER (ORDER BY s.accessed_ts, s.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS left_bytes
@@ -73,10 +79,15 @@ WHERE seq >= (SELECT lo FROM bs WHERE lo >= hi) AND created_at >= ?1`;
 // `warm` (D-1559-RETENTION-SESSION-1): with a live owner, the sessions it keeps out of steps 2 and 4.
 export function retentionStatements(now: number, warm?: { since: number; sessions: string[] }): RetentionStatement[] {
   const idle = now - RETENTION_IDLE_DAYS * MS_PER_DAY;
+  // D-1424-RETENTION-1 (#1424): the journal ages out on the same idle rule as sources. Every own ctx_* call
+  // and every host tool call writes one full-text events row, and no statement touched events, so a live
+  // project's journal grew without bound. Under a live owner the warm sessions' rows stay (the same table
+  // steps 2 and 4 respect); the delete runs while retention_warm still exists, before its DROP.
   const select: RetentionStatement[] = warm === undefined
     ? [
         { sql: "INSERT INTO " + GONE + " SELECT id FROM sources WHERE accessed_ts < ?", args: [idle] },
         { sql: sizeCap(""), args: [RETENTION_SIZE_CAP_BYTES] },
+        { sql: "DELETE FROM events WHERE created_at < ?", args: [idle] },
       ]
     : [
         { sql: "CREATE TEMP TABLE IF NOT EXISTS retention_warm(session_id TEXT PRIMARY KEY)", args: [] },
@@ -86,6 +97,7 @@ export function retentionStatements(now: number, warm?: { since: number; session
         { sql: WARM_EVENTS, args: [warm.since] },
         { sql: "INSERT INTO " + GONE + " SELECT id FROM sources WHERE accessed_ts < ? AND" + NOT_WARM, args: [idle] },
         { sql: sizeCap(" WHERE s." + NOT_WARM.slice(1)), args: [RETENTION_SIZE_CAP_BYTES] },
+        { sql: "DELETE FROM events WHERE created_at < ? AND" + NOT_WARM, args: [idle] },
         { sql: "DROP TABLE " + WARM, args: [] },
       ];
   return [
@@ -110,10 +122,25 @@ export function retentionPlan(configDir: string, projectKey: string): RetentionS
   return retentionStatements(now, { since, sessions });
 }
 
+/** D-1424-RETENTION-1 (#1424): return freed pages to the filesystem after a retention run. Nothing set
+ *  auto_vacuum, so deleted pages sat on the freelist and a store held its peak size forever. VACUUM cannot
+ *  run inside a transaction, so callers run this after their COMMIT, and only when the deletes left more
+ *  than a quarter of the file free - a small or mostly-live store is not rewritten. Best-effort: a failed
+ *  reclaim (a reader mid-checkpoint, a busy file) leaves the freelist for the next retention run. */
+export function vacuumIfBloated(raw: DatabaseSync): void {
+  try {
+    const pages = Number((raw.prepare("PRAGMA page_count").get() as { page_count: number }).page_count);
+    const free = Number((raw.prepare("PRAGMA freelist_count").get() as { freelist_count: number }).freelist_count);
+    if (pages > 0 && free * 4 > pages) raw.exec("VACUUM");
+  } catch {
+    // space reclaim never fails the retention that freed the pages
+  }
+}
+
 /** impl/02 §8.1: row-level retention, all inside one withWrite. The MCP server runs the same statements after its
  *  first reply (D-1524-RETENTION-SET-1). */
 export function cleanupProject(db: DbHandle, configDir: string): { deletedSources: number; deletedProject: boolean } {
-  return withWrite(db, (h) => {
+  const out = withWrite(db, (h) => {
     let deletedSources = 0;
     for (const s of retentionPlan(configDir, h.projectKey) ?? []) {
       const changes = Number(h.raw.prepare(s.sql).run(...s.args).changes);
@@ -122,6 +149,8 @@ export function cleanupProject(db: DbHandle, configDir: string): { deletedSource
     // A-S7: the open project itself is never deleted here; sweepDeadProjects owns that.
     return { deletedSources, deletedProject: false };
   });
+  vacuumIfBloated(db.raw); // D-1424-RETENTION-1: after the COMMIT, never inside it
+  return out;
 }
 
 function userVersion(raw: DatabaseSync): number {

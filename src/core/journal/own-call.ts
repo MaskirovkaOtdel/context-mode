@@ -6,7 +6,9 @@ import { existsSync } from "node:fs";
 import type { DbHandle, ProjectContext, ToolContext, ToolReply } from "../contracts/types.ts";
 import { DOCTOR_TOOL_NAME, UPGRADE_TOOL_NAME } from "../contracts/constants.ts";
 import { closeDb, openDb } from "../store/db.ts";
-import { buildAfterReply, settled } from "../store/deferred.ts";
+import { retentionPlan } from "../store/cleanup.ts";
+import { buildAfterReply, markRetention, settled } from "../store/deferred.ts";
+import { resolveConfigDir } from "../project/config-dir.ts";
 import { appendEvent, ownCallRow } from "./append.ts";
 import { reportDetached } from "../hooks/fallback.ts";
 
@@ -19,6 +21,7 @@ export type OwnJournal = ((project: ProjectContext, ctx: ToolContext, name: stri
 
 export function ownJournal(): OwnJournal {
   const handles = new Map<string, Promise<DbHandle>>();
+  const planned = new Set<string>(); // db paths whose retention this journal already registered (D-1424-RETENTION-1)
   const close = async (): Promise<void> => {
     const all = [...handles.values()];
     handles.clear();
@@ -35,6 +38,18 @@ export function ownJournal(): OwnJournal {
     }
     try {
       const db = await opening;
+      // D-1424-RETENTION-1 (#1424): plan retention once per path, as the MCP server does at its first open
+      // (entries/server.ts openOwn). Without it a store written only through the in-process entries got the
+      // deferred schema steps but no row retention at all. The plan's deletes run on the buildAfterReply
+      // worker below, never on the host thread. A failed plan is retried on the next call and never costs
+      // the row: retention is opportunistic, the journal append is not.
+      if (!planned.has(db.path)) {
+        try {
+          const plan = retentionPlan(resolveConfigDir(process.env), project.projectKey);
+          if (plan !== undefined) markRetention(db.path, plan);
+          planned.add(db.path);
+        } catch { /* planned stays unset: the next call plans again */ }
+      }
       await settled(db.path); // D-1457-AFTER-REPLY-1: never the host thread in SQLite's busy wait on our own build
       appendEvent(db, ownCallRow(project, ctx, name, reply));
       // A store that ctx_upgrade mode "uninstall" removed stays removed: this open never creates one.
