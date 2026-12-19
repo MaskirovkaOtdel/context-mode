@@ -11,6 +11,7 @@ import { getAdapter } from "../../adapters/table.ts";
 import {
   EXEC_TIMEOUT_MS,
   OUTPUT_CAP,
+  OUTPUT_CAPPED_NOTE,
   PARSE_ERROR_DENY_LINE,
   prefixToolNames,
   PLAIN_OUTPUT_ENV,
@@ -136,7 +137,7 @@ export async function runWrapperMain(argv: string[], env: NodeJS.ProcessEnv): Pr
     if (r.killed === "timeout") return exit(RUN_TIMEOUT_EXIT, new CtxError("TIMEOUT", { ms: EXEC_TIMEOUT_MS }).toLine() + "\n", "");
     if (r.exitCode === null) throw new CtxError("SPAWN_FAILED", { detail: runtime + " gave no exit code in " + cwd });
     const exitCode = r.exitCode;
-    const combined = r.stdout.toString("utf8") + (exitCode !== 0 ? r.stderr.toString("utf8") : "");
+    const combined = r.stdout.toString("utf8") + (exitCode !== 0 ? r.stderr.toString("utf8") : "") + (r.capped === true ? "\n" + OUTPUT_CAPPED_NOTE + "\n" : "");
     const head = "exit " + exitCode + " · " + bytes(combined) + " B";
     // Steps 7-9.
     const db = await openDb(project, { inCall: true }); // D-1457-AFTER-REPLY-1: the index step is the server's, after a reply

@@ -82,13 +82,20 @@ describe("F1: fetch readBody ceiling", () => {
   test("a body past the ceiling rejects instead of buffering whole", async () => {
     const res = fakeRes();
     const p = readBody(res);
-    const chunk = Buffer.alloc(1024 * 1024, 120);
-    for (let n = 0; n < CAP + 1024 * 1024; n += chunk.length) res.write(chunk);
-    res.end();
-    await assert.rejects(p, (err) => {
+    // Attach the rejection assertion before writing: readBody rejects mid-stream.
+    const assertion = assert.rejects(p, (err) => {
       assert.match(String(err && err.message), /ERR_BODY_TOO_LARGE/);
       return true;
     });
+    const chunk = Buffer.alloc(1024 * 1024, 120);
+    // Write in slices and stop when the reader destroys the stream: readBody
+    // rejects and destroys as soon as the ceiling is passed.
+    for (let n = 0; n < CAP + 1024 * 1024 && !res.destroyed; n += chunk.length) {
+      res.write(chunk);
+      await new Promise((r) => setImmediate(r));
+    }
+    if (!res.destroyed) res.end();
+    await assertion;
   });
 
   test("a declared content-length past the ceiling rejects before any data", async () => {

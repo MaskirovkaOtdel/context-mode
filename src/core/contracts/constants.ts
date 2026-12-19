@@ -16,6 +16,12 @@ export const OUTPUT_CAP = 16384; // Q2, ADR-0008, ADR-0016: one cap for replies,
 // D-EXEC-PREVIEW-1: a ctx_execute reply for output that does not fit OUTPUT_CAP is a preview of at most this many bytes;
 // the whole output is indexed and the reply ends with the ctx_search call that reaches the rest.
 export const EXEC_PREVIEW_BYTES = 4096;
+// D-F1-COLLECT-CAP-1: the hard ceiling on what one sandbox stream collects in host memory (runProcess
+// stdout and stderr each, and one fetch body). 32 MiB is 2048x OUTPUT_CAP and over 10x the largest output
+// in the test corpus, so legitimately large outputs are still collected and indexed whole; past it the
+// excess is drained and discarded and the result is flagged capped, instead of growing host RSS without
+// bound (a 60 MiB print grew peak RSS by about 124 MB before this cap existed).
+export const COLLECT_MAX_BYTES = 33554432;
 export const STATE_BUDGET = 2048; // ADR-0009 §4
 export const RESUME_CAP = 2048; // ADR-0009, GP6
 export const REPORT_CAP = 4096; // ADR-0014
@@ -241,6 +247,8 @@ export const FETCH_MAX_HOPS = 5; // impl/03 §6 step 5: redirect hops; one more 
 export const SOURCE_LABEL_MAX_CHARS = 80; // impl/04 §2.3 step 15, §4 step 7: label = "<tool>:" + first line of the code, at most 80 chars
 // D-1337-EXIT-SETTLE-1: appended to a ctx_execute reply when the command exited but a background process still held its output pipes.
 export const BACKGROUND_HOLD_NOTE = "note: the command ended while a background process still held its output; that process was stopped, so output it would write later does not exist.";
+// D-F1-COLLECT-CAP-1: appended to a ctx_execute or run.mjs reply whose output passed COLLECT_MAX_BYTES.
+export const OUTPUT_CAPPED_NOTE = "note: the output passed the collection limit and the rest was discarded as it arrived; only the collected first part exists and is indexed here.";
 export const CANCELLED_LINE = "Cancelled."; // impl/04 §2.3 step 11: reply on ctx.signal abort (not an ERROR_TEXT key)
 export const BACKGROUND_REPLY_PREFIX = "started in background, pid "; // impl/04 §2.3 step 9, A11 (DECISIONS-r9 S5): + decimal pid, nothing after
 export const PLAIN_OUTPUT_ENV: Readonly<Record<string, string>> = Object.freeze({ NO_COLOR: "1", FORCE_COLOR: "0" }); // impl/04 §2.3 step 6: plain child output (ctx_execute and run.mjs, D-M3-X1-4)

@@ -11,7 +11,7 @@ import { BlockList, isIP } from "node:net";
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import { connect as tlsConnect } from "node:tls";
-import { D1_PACKAGE_FILE, FETCH_MAX_HOPS } from "../contracts/constants.ts";
+import { COLLECT_MAX_BYTES, D1_PACKAGE_FILE, FETCH_MAX_HOPS } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
 import { ownBundleDir } from "../ops/bundle-dir.ts";
 
@@ -323,10 +323,29 @@ function request(u: URL, conn: Target, proxy: Proxy | undefined, signal: AbortSi
   });
 }
 
-function readBody(res: http.IncomingMessage): Promise<Buffer> {
+// D-F1-COLLECT-CAP-1: a body is collected only up to COLLECT_MAX_BYTES, the same ceiling as a
+// sandbox stream. A declared content-length past it rejects before any data; a body that grows
+// past it mid-stream destroys the response and rejects. A truncated body is never indexed as if
+// it were the whole page, so the failure is explicit instead of a silent cut. Exported for tests.
+export function readBody(res: http.IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
+    const declared = Number(res.headers["content-length"]);
+    if (Number.isSafeInteger(declared) && declared > COLLECT_MAX_BYTES) {
+      res.destroy();
+      reject(fail("ERR_BODY_TOO_LARGE"));
+      return;
+    }
     const parts: Buffer[] = [];
-    res.on("data", (b: Buffer) => parts.push(b));
+    let bytes = 0;
+    res.on("data", (b: Buffer) => {
+      bytes += b.length;
+      if (bytes > COLLECT_MAX_BYTES) {
+        res.destroy();
+        reject(fail("ERR_BODY_TOO_LARGE"));
+        return;
+      }
+      parts.push(b);
+    });
     res.on("end", () => resolve(Buffer.concat(parts)));
     res.on("error", (err) => reject(fail(causeCode(err))));
     res.on("aborted", () => reject(fail("ECONNRESET")));

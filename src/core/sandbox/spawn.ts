@@ -1,8 +1,9 @@
 // impl/03 §5, AS2, AS3: the one process-spawn path for sandboxed code. argv only, shell:false,
-// env supplied by the caller (buildChildEnv), raw uncapped Buffers, never rejects.
+// env supplied by the caller (buildChildEnv), Buffers bounded per stream by COLLECT_MAX_BYTES
+// (D-F1-COLLECT-CAP-1), never rejects.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import path from "node:path";
-import { KILL_GRACE_MS, PIPE_DRAIN_MAX_MS, PIPE_EOF_GRACE_MS } from "../contracts/constants.ts";
+import { COLLECT_MAX_BYTES, KILL_GRACE_MS, PIPE_DRAIN_MAX_MS, PIPE_EOF_GRACE_MS } from "../contracts/constants.ts";
 import { killTree } from "./kill.ts";
 import { findRuntime } from "./runtimes.ts";
 
@@ -21,6 +22,8 @@ export interface RunResult {
   killed: "timeout" | "cancel" | null;
   /** D-1337-EXIT-SETTLE-1: the child exited but a background process still held the pipes; the output is what arrived by then. */
   held?: boolean;
+  /** D-F1-COLLECT-CAP-1: a stream passed COLLECT_MAX_BYTES; stdout/stderr hold only the collected first part, the excess was drained and discarded. */
+  capped?: boolean;
 }
 
 const NOT_STARTED: RunResult = Object.freeze({ stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), exitCode: null, killed: null });
@@ -99,6 +102,7 @@ export function runProcess(argv: string[], o: RunOptions): Promise<RunResult> {
         exitCode,
         killed: killedBy,
         ...(held ? { held: true } : {}),
+        ...(capped ? { capped: true } : {}),
       });
     };
     // D-1337-EXIT-SETTLE-1 (#1337): the pipes did not end in time. What arrived is kept whole, the pipes are
@@ -127,8 +131,27 @@ export function runProcess(argv: string[], o: RunOptions): Promise<RunResult> {
       graceTimer = setTimeout(finishHeld, PIPE_EOF_GRACE_MS);
     };
 
-    child.stdout.on("data", (chunk: Buffer) => { stdoutChunks.push(chunk); bump(); });
-    child.stderr.on("data", (chunk: Buffer) => { stderrChunks.push(chunk); bump(); });
+    // D-F1-COLLECT-CAP-1: each stream keeps at most COLLECT_MAX_BYTES. Past the ceiling the chunk
+    // handler keeps firing (the pipe stays drained, so the child never blocks and finishes with its
+    // real exit code) but nothing more is kept; the result is flagged capped so the caller can say
+    // the rest does not exist. Below the ceiling every byte is kept, exactly as before. The child is
+    // deliberately not killed and the drain is not throttled: killing loses the real exit code for
+    // every caller, and a throttled pipe makes a child that ignores write backpressure queue its
+    // output in its own memory instead (both measured during the fix; the kept bytes are the bound
+    // that matters, and they are hard).
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let capped = false;
+    const collect = (chunks: Buffer[], chunk: Buffer, seen: number): number => {
+      const total = seen + chunk.length;
+      if (total <= COLLECT_MAX_BYTES) { chunks.push(chunk); return total; }
+      const room = COLLECT_MAX_BYTES - seen;
+      if (room > 0) chunks.push(chunk.subarray(0, room));
+      capped = true;
+      return total;
+    };
+    child.stdout.on("data", (chunk: Buffer) => { stdoutBytes = collect(stdoutChunks, chunk, stdoutBytes); bump(); });
+    child.stderr.on("data", (chunk: Buffer) => { stderrBytes = collect(stderrChunks, chunk, stderrBytes); bump(); });
     // DEVIATIONS D-M2-T4-3: "close" (exit + stdio drained), so no tail bytes are lost.
     child.on("close", (code: number | null) => settle(code));
     // D-1337-EXIT-SETTLE-1: "exit" starts a short bounded drain; "close" inside it settles at once.
