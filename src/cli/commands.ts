@@ -12,7 +12,7 @@ import { unsupportedHostOf } from "../core/ops/unsupported-host.ts";
 import * as clack from "@clack/prompts";
 import { ADAPTERS } from "../adapters/table.ts";
 import type { AgentId } from "../core/contracts/agents.ts";
-import { dataRootOf, homeDirOf } from "../core/project/config-dir.ts";
+import { dataRootNote, dataRootOf, homeDirOf } from "../core/project/config-dir.ts";
 import { formUrl } from "../core/ops/doctor-issue.ts";
 import { formatError } from "../core/contracts/errors.ts";
 import { nodeTooOld } from "../core/hooks/fallback.ts";
@@ -340,6 +340,9 @@ async function doctor(ui: Ui): Promise<number> {
     onAgent: (id, phase) => { if (phase === "start") { spin.stop(); spin.start(`${id}: checking`); } else spin.stop(); },
   });
   spin.stop();
+  // D-LJ1-DATA-DIR-REL-1: while $CONTEXT_MODE_DATA_DIR is set, name the one resolved root every process shares.
+  const rootNote = ui.f.json ? undefined : dataRootNote(ui.ctx.env, ui.ctx.home);
+  if (rootNote !== undefined) out(rootNote);
   // D-UNSUPPORTED-HOSTS-1 / D-R53-REVIEW-1: a terminal env var names the host only when no supported agent was found (Claude Code in a Cursor terminal inherits CURSOR_TRACE_ID).
   const other = res.agents.length === 0 ? unsupportedHostOf({ env: process.env }) : undefined;
   if (other !== undefined && !ui.f.json) out(UNSUPPORTED_HOST_LINE(other.name));

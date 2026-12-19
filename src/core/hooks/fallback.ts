@@ -49,7 +49,8 @@ function homeOf(env: NodeJS.ProcessEnv): string {
 /** <data root>/hook-errors.log ($CONTEXT_MODE_DATA_DIR or <home>/.context-mode, #1318), or "" when neither is known. */
 export function hookLogPath(env: NodeJS.ProcessEnv): string {
   const dir = env[DATA_DIR_ENV];
-  if (dir !== undefined && dir !== "") return join(dataRootOf(env, ""), HOOK_ERROR_LOG_FILE);
+  // D-LJ1-DATA-DIR-REL-1: a relative value with no home anywhere throws in dataRootOf; this path never throws, so "".
+  if (dir !== undefined && dir !== "") { try { return join(dataRootOf(env, ""), HOOK_ERROR_LOG_FILE); } catch { return ""; } }
   const home = homeOf(env);
   return home === "" ? "" : join(dataRootOf(env, home), HOOK_ERROR_LOG_FILE);
 }

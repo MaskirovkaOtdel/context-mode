@@ -2,7 +2,7 @@
 // The one config-dir reader: every module gets ~/.context-mode from here, none reads HOME again.
 // D-CI-PERF-3: node:fs through getBuiltinModule; a static ESM import of node:fs also loads fs/promises, readline and streams.
 const { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
-import { basename, dirname, join, posix, resolve, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, resolve, win32 } from "node:path";
 import { AGENT_HOME_DIR, UPGRADE_HOST_COMMAND, OPENCODE1_UPDATE_COMMAND, OPENCODE1_INSTALL_COMMAND, NATIVE_INSTALL, APPDATA_ENV, CONFIG_TOML_FILE, SETUP_BACKUP_DIR_NAME, SETUP_MANIFEST_FILE, CLAUDE_CONFIG_DIR_ENV, CODEX_HOME_ENV, COPILOT_HOME_ENV, GEMINI_CLI_HOME_ENV, DATA_DIR_ENV, DATA_ROOT, HOST_PLUGINS_DIR_NAME, PLUGIN_CACHE_DIR_NAME, KIRO_HOME_ENV, OMP_APP_DIR, OMP_PLUGINS_DIR, OPENCODE_CONFIG_DIR_ENV, PI_AGENT_DIR, PI_AGENT_DIR_ENV, PI_CONFIG_DIR_ENV, VSCODE_USER_DIR_SEGMENTS, XDG_CACHE_HOME_ENV, XDG_CONFIG_HOME_ENV, XDG_DATA_HOME_ENV, OPENCODE_CACHE_HOME_SEGS } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
 
@@ -244,10 +244,28 @@ export function requireHomeDir(env: NodeJS.ProcessEnv, platform: NodeJS.Platform
 }
 
 /** #1318 (D-DATA-DIR-ENV-1): the data root. $CONTEXT_MODE_DATA_DIR when set and not empty (resolved to an absolute path),
- *  else <home>/.context-mode. Setup, the store, the hook error log and doctor all take it from here. */
+ *  else <home>/.context-mode. Setup, the store, the hook error log and doctor all take it from here.
+ *  D-LJ1-DATA-DIR-REL-1: a RELATIVE value anchors at the home dir, never at process.cwd() - the server, the hook and
+ *  the CLI run with different cwds, so a cwd anchor gave each its own store (the #1318 split through the var itself).
+ *  The anchor is the passed home, else the env's own home (callers that pass "" when the var is set: fallback.ts,
+ *  resolveConfigDir). An absolute value resolves exactly as before. A relative value with no home anywhere throws,
+ *  naming the var: a loud error beats a silent per-process split. */
 export function dataRootOf(env: NodeJS.ProcessEnv, home: string): string {
   const dir = env[DATA_DIR_ENV];
-  return dir !== undefined && dir !== "" ? resolve(dir) : join(home, DATA_ROOT.slice(1)); // DATA_ROOT is "~" + "/.context-mode"; join drops the lead "/"
+  if (dir === undefined || dir === "") return join(home, DATA_ROOT.slice(1)); // DATA_ROOT is "~" + "/.context-mode"; join drops the lead "/"
+  if (isAbsolute(dir)) return resolve(dir);
+  const anchor = home !== "" ? home : homeDirOf(env);
+  if (anchor === null || anchor === "") {
+    throw new Error(`${DATA_DIR_ENV} is relative ("${dir}") and no home directory is known to anchor it. Fix: set ${DATA_DIR_ENV} to an absolute path.`);
+  }
+  return resolve(anchor, dir);
+}
+
+/** D-LJ1-DATA-DIR-REL-1: the CLI doctor line naming the resolved data root while $CONTEXT_MODE_DATA_DIR is set,
+ *  so a split or mis-anchored store is visible in the one place a user checks. Undefined when the var is unset. */
+export function dataRootNote(env: NodeJS.ProcessEnv, home: string): string | undefined {
+  const dir = env[DATA_DIR_ENV];
+  return dir === undefined || dir === "" ? undefined : `Data root: ${dataRootOf(env, home)} (from ${DATA_DIR_ENV})`;
 }
 
 /** impl/02 §4 steps 1-4: expand DATA_ROOT ("~/.context-mode", or $CONTEXT_MODE_DATA_DIR), create it if absent, return its realpath. */
