@@ -340,9 +340,22 @@ export function hostExtension(pi: PiApi, host: PiHostId = "pi"): void {
 
   // #1516 D-1516-INPROC-HOOKDB-1: Pi's own event when a session ends or reloads. The host process lives on, so this
   // instance closes the store handles it opened (hooks and the journal); a later call opens them again.
+  // D-C05-PI-SHUTDOWN-1: the handler's existence means the host may reuse this instance for the next
+  // session, so the session-scoped closure state resets with the handles: without it the next session
+  // journaled under the previous session id, resolved the previous project, and reused its payload
+  // and turn count (identify() only fills sessionId/cwd while empty). Tool registration state stays:
+  // the tools are registered with the host, not the session.
   pi.on("session_shutdown", async () => {
     const done = dbs;
     dbs = hookDbs();
+    sessionId = "";
+    cwd = "";
+    project = undefined;
+    turn = 0;
+    compactPending = false;
+    payload = "";
+    openPrompt = undefined;
+    noticed.clear();
     await Promise.all([closeHookDbs(done), journal.close()]);
     return undefined;
   });
