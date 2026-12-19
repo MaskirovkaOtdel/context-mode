@@ -274,6 +274,34 @@ rl.on("line", (l) => {
     assert.ok(regDetail(a).includes("admin"), regDetail(a));
   });
 
+  // LB-1: admin.extensions.enabled merges per-key like every other boolean in this gate - the last scope in
+  // precedence order (defaults < user < workspace < system) that sets it wins. The gate used to FAIL on ANY
+  // scope's false, so an overridden false in system-defaults still failed with "an administrator must change it".
+  test("[LB-1] doctor: admin.extensions.enabled=false in system-defaults overridden by true in the system settings -> PASS", SKIP_SH, async (t) => {
+    const s = sandbox(t);
+    put(path.join(path.dirname(s.system), "system-defaults.json"), { admin: { extensions: { enabled: false } } });
+    put(s.system, { admin: { extensions: { enabled: true } } });
+    const a = await doctor(s);
+    assert.equal(a.status, "PASS", JSON.stringify(a, null, 2));
+  });
+
+  test("[LB-1] doctor: admin.extensions.enabled=false in system-defaults alone is still a FAIL that names that file", SKIP_SH, async (t) => {
+    const s = sandbox(t);
+    const defaults = put(path.join(path.dirname(s.system), "system-defaults.json"), { admin: { extensions: { enabled: false } } });
+    const a = await doctor(s);
+    assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
+    assert.ok(regDetail(a).includes(defaults) && regDetail(a).includes("admin.extensions.enabled"), regDetail(a));
+  });
+
+  test("[LB-1] doctor: admin.extensions.enabled=false in the system settings wins over a true in system-defaults -> FAIL naming the system file", SKIP_SH, async (t) => {
+    const s = sandbox(t);
+    put(path.join(path.dirname(s.system), "system-defaults.json"), { admin: { extensions: { enabled: true } } });
+    put(s.system, { admin: { extensions: { enabled: false } } });
+    const a = await doctor(s);
+    assert.equal(a.status, "FAIL", JSON.stringify(a, null, 2));
+    assert.ok(regDetail(a).includes(s.system) && regDetail(a).includes("admin.extensions.enabled"), regDetail(a));
+  });
+
   test("[D-NI-GEMINI-GATE-1] doctor: hooksConfig.enabled=false in the workspace settings of the current folder is a FAIL", SKIP_SH, async (t) => {
     const s = sandbox(t);
     const ws = path.join(s.root, "project");
