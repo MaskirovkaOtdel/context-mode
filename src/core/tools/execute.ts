@@ -59,17 +59,44 @@ const SOFT_EXIT = 1;
 // Step 9 (D-M2-T10-2): the background launcher runs through runProcess like any other call. "start"
 // starts itself again detached in "run" mode, prints that pid and exits; "run" leads the new process
 // group, runs the code, then removes the temp dir. The pid names the whole background tree.
+// C-01: the "run" process also bounds the tree. The handler passes the call's timeoutMs (default
+// EXEC_TIMEOUT_MS) through BACKGROUND_TIMEOUT_ENV - the launcher argv shape is a tested contract, so
+// no argument is added - and "run" kills the target tree when it expires. The kill inside the launcher
+// string mirrors sandbox/kill.ts killTree (POSIX group SIGTERM, SIGKILL after KILL_GRACE_MS; Windows
+// taskkill /F /T /PID) because the launcher is a standalone node -e script that cannot import it; keep
+// the two in sync. While the target runs, "run" holds a pid record at backgroundRecordPath(its own pid)
+// naming the target child pid, so a parent can act on the tree with killTree(record pid); the record is
+// removed on exit, on error and after a timeout kill.
+export const BACKGROUND_TIMEOUT_ENV = "CTX_BG_TIMEOUT_MS";
+export function backgroundRecordPath(pid: number): string {
+  return join(tmpdir(), `ctx-bg-${pid}.json`);
+}
 export const LAUNCHER = [
   'const { spawn } = require("node:child_process");',
-  'const { rmSync } = require("node:fs");',
+  'const { rmSync, writeFileSync } = require("node:fs");',
+  'const { tmpdir } = require("node:os");',
+  'const { join } = require("node:path");',
   "const [mode, dir, ...argv] = process.argv.slice(1);",
   'if (mode === "start") {',
   '  const b = spawn(process.execPath, [...process.execArgv.filter((a) => a !== "--"), "--", "run", dir, ...argv], { detached: true, stdio: "ignore", windowsHide: true });',
   "  b.unref();",
   "  process.stdout.write(String(b.pid));",
   "} else {",
-  '  const done = () => { if (dir !== "") rmSync(dir, { recursive: true, force: true }); };',
-  '  const c = spawn(argv[0], argv.slice(1), { stdio: "ignore", windowsHide: true });',
+  '  const timeoutMs = Number(process.env.CTX_BG_TIMEOUT_MS) > 0 ? Number(process.env.CTX_BG_TIMEOUT_MS) : 600000;',
+  '  const record = join(tmpdir(), "ctx-bg-" + process.pid + ".json");',
+  "  const killTree = (pid) => {",
+  "    if (pid === undefined || pid === null) return;",
+  '    if (process.platform === "win32") {',
+  '      try { const t = spawn("taskkill", ["/F", "/T", "/PID", String(pid)], { stdio: "ignore", windowsHide: true }); t.on("error", () => {}); t.unref(); } catch {}',
+  "      return;",
+  "    }",
+  '    try { process.kill(-pid, "SIGTERM"); } catch { try { process.kill(pid, "SIGTERM"); } catch {} }',
+  '    setTimeout(() => { try { process.kill(-pid, "SIGKILL"); } catch { try { process.kill(pid, "SIGKILL"); } catch {} } }, 1000).unref();',
+  "  };",
+  '  const c = spawn(argv[0], argv.slice(1), { stdio: "ignore", windowsHide: true, detached: process.platform !== "win32" });',
+  '  try { writeFileSync(record, JSON.stringify({ pid: process.pid, childPid: c.pid ?? null, timeoutMs, startedAt: new Date().toISOString(), dir })); } catch {}',
+  "  const timer = setTimeout(() => killTree(c.pid), timeoutMs);",
+  '  const done = () => { clearTimeout(timer); try { rmSync(record, { force: true }); } catch {} if (dir !== "") rmSync(dir, { recursive: true, force: true }); };',
   '  c.on("close", done);',
   '  c.on("error", done);',
   "}",
@@ -209,7 +236,7 @@ async function handler(raw: ExecuteInput, ctx: ToolContext): Promise<ToolReply> 
     }
     // Step 9.
     if (input.background === true) {
-      const node = nodeLaunch(env); // D-R44-OC-HOSTNODE-1: a Bun host's execPath is the host binary
+      const node = nodeLaunch({ ...env, [BACKGROUND_TIMEOUT_ENV]: String(timeoutMs) }); // D-R44-OC-HOSTNODE-1: a Bun host's execPath is the host binary; C-01: the same timeoutMs bounds the background tree in "run" mode
       const r = await runProcess([node.file, "-e", LAUNCHER, "--", "start", tmpDir ?? "", ...argv], { cwd, env: node.env, signal: ctx.signal, timeoutMs });
       const pid = r.stdout.toString("utf8");
       if (r.exitCode !== 0 || pid === "" || !Number.isSafeInteger(Number(pid))) return fail(spawnFailed(argv[0], cwd), journal);
