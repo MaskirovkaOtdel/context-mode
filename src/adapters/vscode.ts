@@ -74,11 +74,13 @@ function readResult(resp: unknown): ToolResultInfo {
 // toolResult {resultType, textResultForLlm}; the documented payload names no event, a live next.6 payload
 // carried hookEventName. No cross-reading of keys between the two.
 const CAMEL_EVENTS: Readonly<Record<string, CanonicalEventName | AuxEventName>> = {
-  sessionStart: "SessionStart", userPromptSubmitted: "UserPromptSubmit", preToolUse: "PreToolUse", postToolUse: "PostToolUse", preCompact: "PreCompact",
+  sessionStart: "SessionStart", userPromptSubmitted: "UserPromptSubmit", preToolUse: "PreToolUse", postToolUse: "PostToolUse", postToolUseFailure: "PostToolUse", preCompact: "PreCompact",
 };
 // A camelCase payload with no event name: each event has its own key (GitHub hooks reference payload types).
+// D-LOOPD-D3-1: an error key marks a failure completion (a postToolUse, never a preToolUse), so it
+// outranks toolName exactly as in copilot-cli; toolResult still outranks it.
 const EVENT_BY_KEY: readonly (readonly [string, string])[] = [
-  ["toolResult", "postToolUse"], ["toolName", "preToolUse"], ["prompt", "userPromptSubmitted"], ["source", "sessionStart"], ["trigger", "preCompact"],
+  ["toolResult", "postToolUse"], ["error", "postToolUseFailure"], ["toolName", "preToolUse"], ["prompt", "userPromptSubmitted"], ["source", "sessionStart"], ["trigger", "preCompact"],
 ];
 const SESSION_SOURCES: Readonly<Record<string, NonNullable<CanonicalHookEvent["source"]>>> = { new: "startup", startup: "startup", resume: "resume" };
 const RESULT_SUCCESS = "success";
@@ -106,7 +108,11 @@ function readCamelResult(v: unknown): ToolResultInfo {
 }
 
 function decodeCamel(p: Record<string, unknown>, name: unknown): CanonicalHookEvent {
-  const event = typeof name === "string" ? CAMEL_EVENTS[name] ?? VSCODE_EVENTS.find((e) => e === name) : undefined;
+  // D-LOOPD-D3-1: the camel failure event (either casing of the name) is a PostToolUse with isError,
+  // as copilot-cli decodes it; before this it threw "unknown hook event" and the failed call was
+  // never journaled. The pure snake path (hook_event_name) is untouched.
+  const failure = name === "postToolUseFailure" || name === "PostToolUseFailure";
+  const event = failure ? "PostToolUse" : typeof name === "string" ? CAMEL_EVENTS[name] ?? VSCODE_EVENTS.find((e) => e === name) : undefined;
   if (event === undefined) throw new Error("vscode: unknown hook event " + String(name));
   const ev: CanonicalHookEvent = { event, agent: "vscode", sessionId: String(p.sessionId ?? ""), cwd: String(p.cwd ?? "") };
   if (event === "SessionStart" && typeof p.source === "string" && SESSION_SOURCES[p.source] !== undefined) ev.source = SESSION_SOURCES[p.source];
@@ -116,7 +122,15 @@ function decodeCamel(p: Record<string, unknown>, name: unknown): CanonicalHookEv
     const canonical = canonicalName(toolName);
     ev.tool = { name: toolName, canonicalName: canonical, input: policyInput(toolName, canonical, readArgs(p.toolArgs)) };
   }
-  if (event === "PostToolUse") ev.result = readCamelResult(p.toolResult);
+  if (event === "PostToolUse") {
+    ev.result = readCamelResult(p.toolResult);
+    if (failure) {
+      // The error text stands in for the missing result text, as in copilot-cli (D-LOOPD-D2-1).
+      ev.result = ev.result.text === "" && typeof p.error === "string"
+        ? { isError: true, text: p.error, bytes: Buffer.byteLength(p.error) }
+        : { ...ev.result, isError: true };
+    }
+  }
   return ev;
 }
 

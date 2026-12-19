@@ -1,6 +1,9 @@
 // impl/10 §9: ZCode uses the Claude hook shape with camelCase twins (spike-hooks-verified §2).
 // Own prefix is the documented ZCode MCP name mcp__<server>__<tool> (D-N7-ZCODE-NAMES-1); native names are Claude names.
-// Twins: decode reads snake_case first, then the camelCase twin, for the two rows impl/10 §9 names.
+// Twins: decode reads snake_case first, then the camelCase twin. impl/10 §9 names the event/session
+// rows; D-LOOPD-D4-1 completes the set with the tool rows, because a payload that speaks camelCase
+// for the event keys but whose tool keys had no twins decoded to an empty tool (policy and journal
+// silently skipped the call).
 // PostToolUseFailure decodes to canonical PostToolUse with isError (impl/10 §9 "+Failure", DEVIATIONS D-M3-A6-1).
 // No replace field is documented.
 import type { CanonicalHookEvent, Decision, HookOutput } from "../core/contracts/types.ts";
@@ -16,8 +19,12 @@ export const PLUGIN_TOOL_NAME_PREFIX = "mcp__plugin_context-mode_context-mode__"
 type Source = NonNullable<CanonicalHookEvent["source"]>;
 const ZCODE_SOURCES: Readonly<Record<string, Source>> = { startup: "startup", resume: "resume", clear: "clear", compact: "compact" };
 
-// snake_case field -> its camelCase twin (impl/10 §9 rows "event name" and "sessionId").
-const TWINS: Readonly<Record<string, string>> = { hook_event_name: "hookEventName", session_id: "sessionId" };
+// snake_case field -> its camelCase twin (impl/10 §9 rows "event name" and "sessionId", plus the
+// tool rows from D-LOOPD-D4-1). Snake keys always win: a twin only fills a missing snake field.
+const TWINS: Readonly<Record<string, string>> = {
+  hook_event_name: "hookEventName", session_id: "sessionId",
+  tool_name: "toolName", tool_input: "toolInput", tool_response: "toolResponse", tool_use_id: "toolUseId",
+};
 
 const FAILURE_EVENT = "PostToolUseFailure";
 

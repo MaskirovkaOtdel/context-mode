@@ -96,8 +96,12 @@ function readResult(v: unknown, casing: Casing, failure: boolean): ToolResultInf
 // D-HQ-COPILOT-EVENT-1: the documented camelCase payload (docs.github.com/en/copilot/reference/hooks-configuration)
 // names no event. Each event has its own key set: toolResult = postToolUse, toolName = preToolUse,
 // prompt = userPromptSubmitted, source = sessionStart. A payload that names its event keeps that name.
+// D-LOOPD-D2-1: an error key marks a failure completion, which is a postToolUse, never a preToolUse -
+// it must outrank toolName, or an unnamed failure with no toolResult object decodes as PreToolUse and
+// the already-run call goes through deny logic with no toolerr row. toolResult still outranks it: a
+// completion that carries a result object lets its resultType speak.
 const EVENT_BY_KEY: readonly (readonly [string, string])[] = [
-  ["toolResult", "postToolUse"], ["toolName", "preToolUse"], ["prompt", "userPromptSubmitted"], ["source", "sessionStart"],
+  ["toolResult", "postToolUse"], ["error", "postToolUseFailure"], ["toolName", "preToolUse"], ["prompt", "userPromptSubmitted"], ["source", "sessionStart"],
 ];
 
 function eventName(raw: Record<string, unknown>): unknown {
@@ -121,7 +125,14 @@ export function decode(raw: unknown): CanonicalHookEvent {
     const tool: ToolCall = { name: toolName, canonicalName: canonicalName(toolName), input: viewRange(toolName, readArgs(raw[k.args])) };
     ev.tool = tool;
   }
-  if (event === "PostToolUse") ev.result = readResult(raw[k.result], native.casing, native.failure);
+  if (event === "PostToolUse") {
+    ev.result = readResult(raw[k.result], native.casing, native.failure);
+    // D-LOOPD-D2-1: a failure completion without a result object still carries its error text;
+    // without this the journal row for the failed call would record an empty failure.
+    if (native.failure && ev.result.text === "" && typeof raw.error === "string") {
+      ev.result = { ...ev.result, text: raw.error, bytes: Buffer.byteLength(raw.error) };
+    }
+  }
   return ev;
 }
 
