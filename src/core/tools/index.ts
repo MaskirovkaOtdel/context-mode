@@ -15,7 +15,7 @@ import { safeFetch } from "../sandbox/fetch.ts";
 import { unknownField } from "./search.ts";
 import { closeDb, openDb } from "../store/db.ts";
 import { indexedLabelLine, pathLabel, shownLabel, sourceHandle } from "../store/fts.ts";
-import { indexText, storeTextSuperseding, type ChunkKind } from "../index/text.ts";
+import { indexText, storeText, storeTextSuperseding, type ChunkKind } from "../index/text.ts";
 import { hasMdStructure } from "../index/chunk.ts";
 import { htmlToReadable } from "../index/html-text.ts";
 import { RAW_LABEL_SUFFIX } from "../store/fts.ts";
@@ -127,8 +127,12 @@ async function handler(input: CtxIndexInput, ctx: ToolContext): Promise<ToolRepl
     const items = got.items.map((it) => ({ ...it, label: userLabel(it.label) }));
     const from = userLabel(got.from);
     // Steps 3-4: one sources row per text, written by ftsInsert in INDEX_WRITE_CHUNK batches.
-    // D-REINDEX-SUPERSEDE-1 (E-3): each store is a re-index - it supersedes the previous version
-    // of the same source identity, so a refreshed file or URL replaces, never accumulates.
+    // D-REINDEX-SUPERSEDE-1 (E-3): a store whose label is the source's own recorded path or URL
+    // (a url item, or a path item with no explicit `source` - folder files included) is a re-index:
+    // it supersedes the previous version of that identity, so a refreshed file or URL replaces,
+    // never accumulates. Raw content and an explicit-`source` path keep the append rule
+    // (D-V1DIFF-REINDEX-1): their label is a collection name, not an identity.
+    const store = (it: Item) => it.sourceKind === "url" || (it.sourceKind === "path" && it.file === undefined) ? storeTextSuperseding : storeText;
     const db = await openDb(ctx.project, { inCall: true }); // D-1457-INPROC-DEFER-4
     let sources = 0;
     let chunks = 0;
@@ -146,21 +150,21 @@ async function handler(input: CtxIndexInput, ctx: ToolContext): Promise<ToolRepl
           try { readable = htmlToReadable(text, it.base); } catch { readable = undefined; }
           if (readable !== undefined) {
             const rawLabel = it.label + RAW_LABEL_SUFFIX;
-            const raw = storeTextSuperseding(db, ctx.project, ctx.sessionId, it.sourceKind, rawLabel, text, "text");
+            const raw = store(it)(db, ctx.project, ctx.sessionId, it.sourceKind, rawLabel, text, "text");
             notes.push("Raw HTML kept as \"" + rawLabel + "\" (" + raw.chunks + " chunk(s)); pass it as `source` to search the markup.");
             lastId = raw.sourceId;
             if (readable.words === 0 || readable.sparse) {
               notes.unshift("No readable text found in " + it.label + " (the page is client-rendered or empty); nothing was added to default search.");
               continue;
             }
-            const stored = storeTextSuperseding(db, ctx.project, ctx.sessionId, it.sourceKind, it.label, readable.text, "md");
+            const stored = store(it)(db, ctx.project, ctx.sessionId, it.sourceKind, it.label, readable.text, "md");
             chunks += stored.chunks;
             lastId = stored.sourceId;
             sources += 1;
             continue;
           }
         }
-        const stored = storeTextSuperseding(db, ctx.project, ctx.sessionId, it.sourceKind, it.label, text, it.kind);
+        const stored = store(it)(db, ctx.project, ctx.sessionId, it.sourceKind, it.label, text, it.kind);
         chunks += stored.chunks;
         lastId = stored.sourceId;
         sources += 1;

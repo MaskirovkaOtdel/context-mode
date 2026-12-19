@@ -216,10 +216,12 @@ export function deleteSourceChunks(raw: DatabaseSync, sourceId: number): number 
 }
 
 // D-REINDEX-SUPERSEDE-1 (E-3): the source identity a re-index supersedes - (worktree, kind, label),
-// exactly the fields ctx_index records on the sources row. For a path input without an explicit
-// `source` the label IS the project-relative path, and for a url input it is the final URL, so the
-// same file or URL re-indexed replaces its previous version; raw content and an explicit `source`
-// label name one logical source by that label, so indexing again under it replaces what it held.
+// exactly the fields ctx_index records on the sources row. The caller (tools/index.ts) only asks
+// for a supersede when the label IS the source's own recorded name: the project-relative path of
+// a path input with no explicit `source`, or the final URL of a url input. Raw content and a path
+// input with an explicit `source` label carry no path/URL identity of their own - the label there
+// is a caller-chosen collection name (D-V1DIFF-REINDEX-1, #1489: a label names every source
+// indexed under it, handles name one), so those keep appending and never reach this lookup.
 // A different label, or a different kind under the same label, is a different identity and is
 // never touched. Ids of every stored source with the identity, newest first.
 export function sourcesByIdentity(db: DbHandle, identity: { worktree: string; kind: string; label: string }): number[] {

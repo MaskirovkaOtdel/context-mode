@@ -1797,7 +1797,10 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
     describe("PRD-v2 section 8 / ctx_index ported from v1", () => {
       // W1-core PORT of tests/stale-detection.test.ts, tests/core/echo-commands.test.ts, tests/executor/win-sandbox-782-788.test.ts (#788)
       // to the v2 tool handlers. v2 has no search-time stale check (ADR-0016: one path, no fallback); a changed file is
-      // refreshed by ctx_index(path) again; the store only appends, so the old text stays.
+      // refreshed by ctx_index(path) again. D-REINDEX-SUPERSEDE-1 (E-3): that re-index now REPLACES the file's previous
+      // version - the append-only rule served the stale text as current under the file's own label, with no version
+      // signal, and grew the store on every refresh. Append survives where a label names a collection, not a file:
+      // raw content and explicit `source` labels (D-V1DIFF-REINDEX-1, #1489).
 
 
 
@@ -1814,7 +1817,7 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
       }
       const search = (ctx, q) => ctxSearch.handler({ queries: [q] }, ctx);
 
-      test("[W1-core] stale-detection: re-indexing a changed file adds the new text (old text kept, new token found)", async () => {
+      test("[W1-core] stale-detection: re-indexing a changed file replaces the old text (new token found, old token gone)", async () => {
         const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-stale-")));
         try {
           const ctx = ctxFor(root);
@@ -1824,8 +1827,10 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
           writeFileSync(join(root, "a.md"), "# T\n\nbetanewtoken here\n");
           assert.equal((await ctxIndex.handler({ path: "a.md" }, ctx)).isError, false);
           assert.ok((await search(ctx, "betanewtoken")).text.includes("betanewtoken here"));
-          // v2 is append-only (no data loss): the earlier text stays searchable. v1 deleted it (D-M7-CLN-3).
-          assert.ok((await search(ctx, "alphaoldtoken")).text.includes("alphaoldtoken here"));
+          // D-REINDEX-SUPERSEDE-1 (E-3): the re-index superseded the file's previous version (v1's
+          // replacement semantics, D-M7-CLN-3, restored for path/URL identities only), so the old
+          // text no longer answers as the file's current text.
+          assert.equal((await search(ctx, "alphaoldtoken")).text.includes("alphaoldtoken here"), false);
         } finally { rmSync(root, { recursive: true, force: true }); }
       });
 

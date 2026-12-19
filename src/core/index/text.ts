@@ -32,16 +32,18 @@ export function indexText(db: DbHandle, ctx: ProjectContext, sessionId: string, 
 }
 
 /**
- * D-REINDEX-SUPERSEDE-1 (E-3): storeText for ctx_index, where storing is a RE-index of a source
- * identity (see sourcesByIdentity in store/fts.ts for the identity rule per input kind). The new
- * version replaces every older source with the same identity, so a label-filtered search returns
- * the current version only and stale text stops answering as current. A byte-identical re-index
- * (same chunk list as the newest stored version) writes nothing and returns the existing source,
- * so refreshing an unchanged file does not grow the store. The new source is inserted BEFORE the
- * old ones are deleted, so a failed insert leaves the previous version searchable. Only content
- * rows are removed; the journal row of each index call stays, as does every other identity.
- * Captures that are not re-indexes (ctx_execute output, hook spool, doctor report) keep plain
- * storeText/indexText: each of those is a new event, not a new version of a named source.
+ * D-REINDEX-SUPERSEDE-1 (E-3): storeText for a ctx_index RE-index whose label is the source's own
+ * recorded path or URL (see sourcesByIdentity in store/fts.ts for the identity rule; the handler
+ * in tools/index.ts decides which inputs qualify). The new version replaces every older source
+ * with the same identity, so a label-filtered search returns the current version only and stale
+ * text stops answering as current. A byte-identical re-index (same chunk list as the newest
+ * stored version) writes nothing and returns the existing source, so refreshing an unchanged
+ * file does not grow the store. The new source is inserted BEFORE the old ones are deleted, so
+ * a failed insert leaves the previous version searchable. Only content rows are removed; the
+ * journal row of each index call stays, as does every other identity. Inputs whose label is a
+ * caller-chosen collection name (raw content, a path with an explicit `source`) and captures
+ * that are not re-indexes (ctx_execute output, hook spool, doctor report) keep plain
+ * storeText/indexText: those append, each one a new source under the label.
  */
 export function storeTextSuperseding(db: DbHandle, project: ProjectContext, sessionId: string, sourceKind: SourceKind, label: string, text: string, kind: ChunkKind, chunks: Chunk[] = chunkText(text, kind)): { sourceId: number; chunks: number } {
   const prior = sourcesByIdentity(db, { worktree: project.worktree, kind: sourceKind, label });

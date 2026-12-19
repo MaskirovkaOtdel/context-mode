@@ -1,19 +1,24 @@
 // tests/0026-reindex-supersede.test.mjs
 // Area: E-3 (Loop-E): ctx_index always inserted a NEW source on re-index, so label-filtered search
 // mixed every version (the old term FULL-hit the stale version under the same label) and an identical
-// re-index doubled the store. The fix: a re-index under the same source identity - (worktree, kind,
-// label), exactly what ctx_index records on the sources row - supersedes the previous version:
-// search returns the current version only, and byte-identical re-indexing writes nothing new.
-// Distinct labels stay independent, and a distinct kind under the same label stays independent.
-// The event journal is untouched: supersede removes content rows, never journal rows.
+// re-index doubled the store. The fix: a re-index whose label is the source's own recorded path or
+// URL - a path input with no explicit `source` (label = the project-relative path, folder files
+// included), or a url input (label = the final URL) - supersedes the previous version of that
+// identity (worktree, kind, label): search returns the current version only, and byte-identical
+// re-indexing writes nothing new. Raw content and a path with an explicit `source` have no
+// path/URL identity: their label is a caller-chosen collection name, so they keep the append rule
+// (D-V1DIFF-REINDEX-1, #1489) - pinned by the handler-level test below. Distinct labels stay
+// independent. The event journal is untouched: supersede removes content rows, never journal rows.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, realpathSync } from "node:fs";
+import { mkdtempSync, rmSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb, closeDb } from "../src/core/store/db.ts";
 import { ftsQuery, ftsListSource } from "../src/core/store/fts.ts";
 import { storeText, storeTextSuperseding } from "../src/core/index/text.ts";
+import { ctxIndex } from "../src/core/tools/index.ts";
+import { ctxSearch } from "../src/core/tools/search.ts";
 
 const V1 = "version one body. uniqueterm_v1 lives here.";
 const V2 = "version two body. uniqueterm_v2 lives here.";
@@ -68,7 +73,7 @@ describe("E-3 re-index supersede: the current version is the only version under 
     assert.equal(totalBytes(db), before, "stored bytes do not grow");
   });
 
-  test("controls: distinct labels and distinct kinds under one label stay independent", async (t) => {
+  test("controls: distinct labels stay independent", async (t) => {
     const { db, project } = await fixture(t);
     storeTextSuperseding(db, project, "sess-1", "path", "a.md", V1, "text");
     storeTextSuperseding(db, project, "sess-1", "path", "b.md", V2, "text");
@@ -76,13 +81,42 @@ describe("E-3 re-index supersede: the current version is the only version under 
     assert.equal(sourceRows(db, "b.md").length, 1);
     assert.equal(hits(db, project, "uniqueterm_v1", "a.md").length, 1, "a.md keeps its own version");
     assert.equal(hits(db, project, "uniqueterm_v2", "b.md").length, 1, "b.md keeps its own version");
+  });
 
-    // Same label, different kind: a path source and a content source are distinct identities.
-    storeTextSuperseding(db, project, "sess-1", "content", "a.md", V1, "text");
-    assert.equal(sourceRows(db, "a.md").length, 2, "the content source does not supersede the path source");
-    storeTextSuperseding(db, project, "sess-1", "path", "a.md", V2, "text");
-    assert.equal(sourceRows(db, "a.md").length, 2, "the path re-index superseded only the path source");
-    assert.equal(hits(db, project, "uniqueterm_v1", "a.md").length, 1, "only the content source still holds v1");
+  test("handler: a changed file re-indexed by path supersedes; content and explicit-source labels append", async (t) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cm-supersede-handler-")));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const key = "5".repeat(16);
+    const ctx = {
+      project: { projectKey: key, projectDir: join(root, "projects", key), dbPath: join(root, "projects", key, "context.db"), worktree: root, containmentRoot: root, agent: "claude-code", source: "env:CLAUDE_PROJECT_DIR" },
+      sessionId: "s1", turn: 1, signal: new AbortController().signal,
+    };
+    const search = (q, source) => ctxSearch.handler(source === undefined ? { queries: [q] } : { queries: [q], source }, ctx);
+
+    // The E-3 flow end to end: edit a file, re-index it by path - the old text stops answering.
+    writeFileSync(join(root, "doc.md"), "# T\n\nalphaoldtoken here\n");
+    await ctxIndex.handler({ path: "doc.md" }, ctx);
+    writeFileSync(join(root, "doc.md"), "# T\n\nbetanewtoken here\n");
+    await ctxIndex.handler({ path: "doc.md" }, ctx);
+    assert.ok((await search("betanewtoken")).text.includes("betanewtoken here"), "the new text is found");
+    assert.ok(!(await search("alphaoldtoken")).text.includes("alphaoldtoken here"), "the superseded text no longer answers");
+
+    // Raw content has no path/URL identity: the label is a collection, both snapshots stay (#1489).
+    await ctxIndex.handler({ source: "snapshot", content: "SNAPSHOT phase=OLD" }, ctx);
+    await ctxIndex.handler({ source: "snapshot", content: "SNAPSHOT phase=NEW" }, ctx);
+    const both = await search("SNAPSHOT", "snapshot");
+    assert.ok(both.text.includes("SNAPSHOT phase=OLD"), "the label still names the first content source");
+    assert.ok(both.text.includes("SNAPSHOT phase=NEW"), "the label still names the second content source");
+
+    // A path with an explicit `source`: the label is the caller's collection name, not the path -
+    // re-indexing the changed file under it appends, like content.
+    writeFileSync(join(root, "note.md"), "notetokenone body\n");
+    await ctxIndex.handler({ path: "note.md", source: "notes" }, ctx);
+    writeFileSync(join(root, "note.md"), "notetokentwo body\n");
+    await ctxIndex.handler({ path: "note.md", source: "notes" }, ctx);
+    const notes = await search("notetoken", "notes");
+    assert.ok(notes.text.includes("notetokenone"), "the explicit-source label keeps the first version");
+    assert.ok(notes.text.includes("notetokentwo"), "the explicit-source label keeps the second version");
   });
 
   test("pre-existing duplicates collapse on the next re-index, journal untouched", async (t) => {
