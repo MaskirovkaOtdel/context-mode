@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { getAdapter } from "../../adapters/table.ts";
 import {
+  CANCELLED_LINE,
   EXEC_TIMEOUT_MS,
   OUTPUT_CAP,
   PARSE_ERROR_DENY_LINE,
@@ -19,6 +20,7 @@ import {
   RUN_LABEL_PREFIX,
   RUN_MORE_PREFIX,
   RUN_SESSION_PREFIX,
+  RUN_TIMEOUT_ENV,
   RUN_TIMEOUT_EXIT,
   RUN_USAGE_LINE,
   RUN_WRAPPER_AGENT,
@@ -99,6 +101,18 @@ function bytes(s: string): number {
   return Buffer.byteLength(s, "utf8");
 }
 
+// C-02: CTX_RUN_TIMEOUT_MS in the wrapper's env sets the run bound. EXEC_TIMEOUT_MS stays both the
+// ceiling (its own "default and max" contract, the same clamp ctx_execute validates by) and the
+// default: an unset, non-integer or non-positive value falls back to it, so a caller that sets
+// nothing sees byte-identical behaviour.
+function runTimeoutMs(env: NodeJS.ProcessEnv): number {
+  const raw = env[RUN_TIMEOUT_ENV];
+  if (raw === undefined) return EXEC_TIMEOUT_MS;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) return EXEC_TIMEOUT_MS;
+  return Math.min(n, EXEC_TIMEOUT_MS);
+}
+
 /** impl/04 §4: run.mjs. `argv` is process.argv: [node, run.mjs, <b64 cmd>, <b64 deny JSON>, <b64 description>?]. */
 export async function runWrapperMain(argv: string[], env: NodeJS.ProcessEnv): Promise<never> {
   // Steps 1-2.
@@ -126,14 +140,34 @@ export async function runWrapperMain(argv: string[], env: NodeJS.ProcessEnv): Pr
     const runtime = findRuntime(SHELL);
     if (runtime === null) throw noRuntimeError(SHELL);
     const project = projectOf(argv, cwd);
-    const r = await runProcess([runtime, "-c", command], {
-      cwd,
-      env: buildChildEnv(env, { ...PLAIN_OUTPUT_ENV }),
-      signal: new AbortController().signal,
-      timeoutMs: EXEC_TIMEOUT_MS,
-    });
+    // C-02: the controller is stored and wired to the process signals for exactly the child's
+    // lifetime, so a host or user cancel reaches runProcess (which kill-trees the child group on
+    // abort) instead of leaving the command to outlive the wrapper. The cancel exit follows the
+    // POSIX 128 + signal convention (SIGINT 130, SIGTERM 143), the same family as RUN_TIMEOUT_EXIT.
+    const timeoutMs = runTimeoutMs(env);
+    const controller = new AbortController();
+    let cancelExit = 143;
+    const onSigint = (): void => { cancelExit = 130; controller.abort(); };
+    const onSigterm = (): void => { cancelExit = 143; controller.abort(); };
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
+    let r: Awaited<ReturnType<typeof runProcess>>;
+    try {
+      r = await runProcess([runtime, "-c", command], {
+        cwd,
+        env: buildChildEnv(env, { ...PLAIN_OUTPUT_ENV }),
+        signal: controller.signal,
+        timeoutMs,
+      });
+    } finally {
+      process.removeListener("SIGINT", onSigint);
+      process.removeListener("SIGTERM", onSigterm);
+    }
     // Step 11.
-    if (r.killed === "timeout") return exit(RUN_TIMEOUT_EXIT, new CtxError("TIMEOUT", { ms: EXEC_TIMEOUT_MS }).toLine() + "\n", "");
+    if (r.killed === "timeout") return exit(RUN_TIMEOUT_EXIT, new CtxError("TIMEOUT", { ms: timeoutMs }).toLine() + "\n", "");
+    // C-02: a cancel is not a spawn failure (the null exit code used to fall into SPAWN_FAILED,
+    // whose line claims the process never started). Mirror ctx_execute: the CANCELLED_LINE reply.
+    if (r.killed === "cancel") return exit(cancelExit, CANCELLED_LINE + "\n", "");
     if (r.exitCode === null) throw new CtxError("SPAWN_FAILED", { detail: runtime + " gave no exit code in " + cwd });
     const exitCode = r.exitCode;
     const combined = r.stdout.toString("utf8") + (exitCode !== 0 ? r.stderr.toString("utf8") : "");

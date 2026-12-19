@@ -250,6 +250,7 @@ export const RUN_USAGE_LINE = "Usage: run.mjs <base64>"; // §4 step 1
 export const SEARCH_USAGE_LINE = "Usage: search.mjs <source-id> <terms> [project-dir] [offset]"; // D-M3-X1-2, D-1466-TWIN-READ-1
 export const RUN_FAIL_EXIT = 1; // §4 steps 1, 4: usage error or deny, the command never runs
 export const RUN_TIMEOUT_EXIT = 124; // §4 step 11, A18: POSIX timeout convention
+export const RUN_TIMEOUT_ENV = "CTX_RUN_TIMEOUT_MS"; // C-02: caller-settable run.mjs timeout (positive int ms, ceiling EXEC_TIMEOUT_MS; unset or invalid keeps the default)
 export const RUN_LABEL_PREFIX = "run.mjs:"; // §4 step 7 source label, + first line of the command
 export const RUN_MORE_PREFIX = "more: node "; // §4 step 9, ADR-0016 template: + '<bundle>/search.mjs' <source-id> '<terms>' (D-CC-POINTER-5)
 export const SEARCH_WRAPPER_FILE = "search.mjs"; // ADR-0016 more: line target, next to run.mjs (D-M3-X1-2)
