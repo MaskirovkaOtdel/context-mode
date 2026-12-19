@@ -66,7 +66,12 @@ export const ADAPTERS: readonly AdapterRow[] = Object.freeze([
     id: "copilot-cli", installMode: "plugin", projectSource: "arg:--agent+cwd", toolNamePrefix: copilotCli.TOOL_NAME_PREFIX,
     nativeTools: { shell: [...copilotCli.SHELL_TOOL_NAMES] }, execReadOnlyHint: false, // D-PWSH-DUMP-1
     eventMap: { SessionStart: "sessionStart", UserPromptSubmit: "userPromptSubmitted", PreToolUse: "preToolUse", PostToolUse: "postToolUse" },
-    compactDelivery: "pending-flag", compactSummary: "none", hookTimeoutMs: HOOK_TIMEOUT_MS, denyChannel: "deny-reason",
+    // LA-3: no compact signal exists on this host - the verified surface (spike-hooks-verified §2, CLI 1.0.96;
+    // 1.0.105 SDK fixture) has no PreCompact event and SessionStart sources are startup/resume/new only
+    // ("No compact re-fire", adapters/copilot-cli.ts), so a pending flag could never be set and markCompacted
+    // could never run. Delivery is honestly "none" and the row stays out of RECALL_ROWS below; unlike Kiro,
+    // whose SessionStart does decode source "compact", Copilot has no substitute path.
+    compactDelivery: "none", compactSummary: "none", hookTimeoutMs: HOOK_TIMEOUT_MS, denyChannel: "deny-reason",
     hookChannel: { kind: "home-file", path: ".copilot/hooks/context-mode.json" }, skillChannel: { kind: "home-dir", path: ".copilot/skills" }, // ADR-0020
     decode: copilotCli.decode, encode: copilotCli.encode,
   },
@@ -149,7 +154,7 @@ export function dumpRunsThenReplaces(row: AdapterRow): boolean {
 
 // DECISIONS-r11 (B): rows whose encode carries a UserPromptSubmit hint as additionalContext. Only these rows
 // get turn-boundary recall after a compaction; pi and opencode keep their one compact path (ADR-0001).
-const RECALL_ROWS: ReadonlySet<AgentId> = new Set<AgentId>(["claude-code", "codex", "gemini", "qwen", "copilot-cli", "vscode", "zcode", "kiro"]); // D-R33-KIRO-RECALL-1
+const RECALL_ROWS: ReadonlySet<AgentId> = new Set<AgentId>(["claude-code", "codex", "gemini", "qwen", "vscode", "zcode", "kiro"]); // D-R33-KIRO-RECALL-1; copilot-cli out (LA-3): no compact signal, so markCompacted can never run for it
 
 export function hasRecall(row: AdapterRow): boolean {
   return RECALL_ROWS.has(row.id);

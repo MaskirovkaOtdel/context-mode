@@ -4,7 +4,7 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { ADAPTERS, getAdapter } from "../src/adapters/table.ts";
+import { ADAPTERS, getAdapter, hasRecall } from "../src/adapters/table.ts";
 import { AGENT_IDS } from "../src/core/contracts/agents.ts";
 import * as claudeCode from "../src/adapters/claude-code.ts";
 import { decode, encode, decode as claudeDecode, encode as claudeEncode } from "../src/adapters/claude-code.ts";
@@ -49,7 +49,7 @@ describe("ADR-0020 adapters", () => {
       codex: ["config-mcp", "arg:--agent+cwd", "mcp__context_mode__", "sessionstart", "none", 5000, "deny-reason"],
       gemini: ["extension", "spawn-cwd", "mcp_context-mode_", "pending-flag", "none", 5000, "deny-reason"],
       qwen: ["extension", "spawn-cwd", "mcp__context-mode__", "sessionstart", "none", 5000, "deny-reason"],
-      "copilot-cli": ["plugin", "arg:--agent+cwd", "context-mode-", "pending-flag", "none", 5000, "deny-reason"],
+      "copilot-cli": ["plugin", "arg:--agent+cwd", "context-mode-", "none", "none", 5000, "deny-reason"],
       vscode: ["mcp-entry", "arg:workspaceFolder", "mcp_context-mode_", "pending-flag", "none", 5000, "deny-reason"],
       kiro: ["mcp-entry", "arg:--agent+cwd", "mcp_context_mode_", "none", "none", 5000, "hint-only"], // D-R33-KIRO-NAMES-1
       zcode: ["hooks+mcp", "spawn-cwd", "mcp__context-mode__", "sessionstart", "none", 5000, "deny-reason"],
@@ -334,7 +334,7 @@ describe("ADR-0020 adapters", () => {
         codex: ["config-mcp", "arg:--agent+cwd", "mcp__context_mode__", "sessionstart", "none", "deny-reason"],
         gemini: ["extension", "spawn-cwd", "mcp_context-mode_", "pending-flag", "none", "deny-reason"],
         qwen: ["extension", "spawn-cwd", "mcp__context-mode__", "sessionstart", "none", "deny-reason"],
-        "copilot-cli": ["plugin", "arg:--agent+cwd", "context-mode-", "pending-flag", "none", "deny-reason"],
+        "copilot-cli": ["plugin", "arg:--agent+cwd", "context-mode-", "none", "none", "deny-reason"],
         vscode: ["mcp-entry", "arg:workspaceFolder", "mcp_context-mode_", "pending-flag", "none", "deny-reason"],
         kiro: ["mcp-entry", "arg:--agent+cwd", "mcp_context_mode_", "none", "none", "hint-only"], // D-R33-KIRO-NAMES-1
         zcode: ["hooks+mcp", "spawn-cwd", "mcp__context-mode__", "sessionstart", "none", "deny-reason"],
@@ -2092,5 +2092,59 @@ describe("ADR-0020 adapters", () => {
         }
       }
     });
+  });
+});
+
+// LA-3: the copilot-cli row advertised compactDelivery "pending-flag" and RECALL_ROWS membership, but
+// Copilot CLI's verified hook surface has no compact signal at all, so neither could ever run: the
+// adapter header (spike-hooks-verified §2, Copilot CLI 1.0.96) and NATIVE_EVENTS list exactly
+// sessionStart / userPromptSubmitted / preToolUse / postToolUse (+failure variant) in both casings and
+// decode throws on any other event; the 1.0.105 SDK fixture (tests/fixtures/host-schemas/copilot-cli.json)
+// lists hook outputs for those four only; the shipped hooks template registers those four only; and
+// COPILOT_SOURCES maps startup/resume/new only ("No compact re-fire"), so SessionStart(source=compact)
+// never occurs either. With no PreCompact the pending marker is never set, and with no compact source
+// markCompacted never runs, so recall always bailed at the compacted-meta check. The honest row state
+// is compactDelivery "none" + no recall membership - the Kiro shape, except Kiro keeps recall because
+// its SessionStart does decode source "compact" and copilot's cannot.
+describe("LA-3: copilot-cli compact capabilities match its verified hook surface", () => {
+  test("the copilot row advertises no compact delivery", () => {
+    assert.equal(getAdapter("copilot-cli").compactDelivery, "none");
+  });
+
+  test("the copilot row is not a recall row", () => {
+    assert.equal(hasRecall(getAdapter("copilot-cli")), false);
+  });
+
+  test("copilot decode rejects a compact event in both casings (no such host event)", () => {
+    assert.throws(() => copilotCli.decode({ hookEventName: "preCompact", sessionId: "c1", cwd: "/tmp" }));
+    assert.throws(() => copilotCli.decode({ hook_event_name: "PreCompact", session_id: "c1", cwd: "/tmp" }));
+  });
+
+  test("copilot SessionStart never decodes a compact source", () => {
+    const ev = copilotCli.decode({ hookEventName: "sessionStart", sessionId: "c1", cwd: "/tmp", source: "compact" });
+    assert.equal(ev.source, undefined);
+  });
+
+  // The general invariant LA-3 violated, held for every row: a "pending-flag" promise is only
+  // honest when the row's eventMap can actually produce a PreCompact event for setup to
+  // install and dispatch to consume.
+  test("every pending-flag row has a PreCompact entry in its eventMap", () => {
+    for (const r of ADAPTERS) {
+      if (r.compactDelivery === "pending-flag") {
+        assert.ok("PreCompact" in r.eventMap, `${r.id}: pending-flag with no PreCompact event`);
+      }
+    }
+  });
+
+  // The converse guard for this fix: a row with no compact signal of any kind (delivery "none",
+  // no PreCompact event) must not sit in RECALL_ROWS, because markCompacted could never run for
+  // it. Kiro is the named exception: delivery "none", but its SessionStart decodes source
+  // "compact", which is its markCompacted path (dispatch sessionStart branch).
+  test("no delivery-none row without a PreCompact event claims recall (kiro excepted: compact source)", () => {
+    for (const r of ADAPTERS) {
+      if (r.compactDelivery === "none" && !("PreCompact" in r.eventMap) && r.id !== "kiro") {
+        assert.equal(hasRecall(r), false, `${r.id}: recall claimed with no compact signal`);
+      }
+    }
   });
 });
