@@ -7,6 +7,7 @@ node_modules/
 !/build/check-prompt-static.mjs
 !/build/check-install-docs.mjs
 !/build/check-removed.mjs
+!/build/check-weekly-audit.mjs
 !/build/hash.mjs
 !/build/manifests.ts
 !/build/main-tree.mjs

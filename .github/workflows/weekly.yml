@@ -15,5 +15,9 @@ jobs:
         run: node scripts/release/check-branch-protection.mjs   # diff against branch-protection-settings.json, §12 step 3
       - uses: actions/setup-node@v4
         with: { node-version: "24.15.0" }
-      # D-M6-arch-1: dev tree, runtime deps only.
-      - run: npm install && npm audit --omit=dev --audit-level=high
+      # D-M6-arch-1 corrected: this repo declares zero runtime dependencies. Every package,
+      # including the ones esbuild bundles into the shipped server, is a devDependency, so
+      # the audit covers the full tree. An --omit=dev audit here audits zero packages and
+      # can never fail (guarded by build/check-weekly-audit.mjs).
+      - run: node scripts/ci-install.mjs
+      - run: npm audit --audit-level=high

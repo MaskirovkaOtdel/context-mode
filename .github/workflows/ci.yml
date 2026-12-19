@@ -177,6 +177,9 @@ jobs:
       - run: node build/check-prompt-static.mjs
         name: No dynamic token in tool descriptions or instructions (ADR-0021 rule 1, D-C5-PREFIX-1)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      - run: node build/check-weekly-audit.mjs
+        name: Weekly npm audit covers a non-empty dependency set
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       # GS5 repo-cleanup gate (impl/15 §2, DEVIATIONS D-M7-arch-3/4). The check-removed layer starts
       # at M7 (D-M6-arch-2), the same rule as scripts/gate.mjs LAYER_START.
       - run: node build/check-removed.mjs
