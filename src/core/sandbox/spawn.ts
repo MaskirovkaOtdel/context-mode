@@ -18,12 +18,14 @@ export interface RunResult {
   stdout: Buffer;
   stderr: Buffer;
   exitCode: number | null;
+  /** D-BATCH-SIGNAL-1 (Loop-G G-4): the signal that ended the child, from the close event; null on a normal exit or a spawn failure. A caller telling "died by a signal" from "never started" needs it - exitCode is null for both. */
+  signal: string | null;
   killed: "timeout" | "cancel" | null;
   /** D-1337-EXIT-SETTLE-1: the child exited but a background process still held the pipes; the output is what arrived by then. */
   held?: boolean;
 }
 
-const NOT_STARTED: RunResult = Object.freeze({ stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), exitCode: null, killed: null });
+const NOT_STARTED: RunResult = Object.freeze({ stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), exitCode: null, signal: null, killed: null });
 
 /**
  * DEVIATIONS D-M2-R3-3: Windows cannot start an extensionless `#!/bin/sh` shim (pyenv-win, #1208/#1209)
@@ -85,7 +87,7 @@ export function runProcess(argv: string[], o: RunOptions): Promise<RunResult> {
       kill();
     }, o.timeoutMs);
 
-    const settle = (exitCode: number | null): void => {
+    const settle = (exitCode: number | null, signal: string | null = null): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -97,6 +99,7 @@ export function runProcess(argv: string[], o: RunOptions): Promise<RunResult> {
         stdout: Buffer.concat(stdoutChunks),
         stderr: Buffer.concat(stderrChunks),
         exitCode,
+        signal,
         killed: killedBy,
         ...(held ? { held: true } : {}),
       });
@@ -115,7 +118,7 @@ export function runProcess(argv: string[], o: RunOptions): Promise<RunResult> {
         child.stdout.destroy();
         child.stderr.destroy();
         if (child.pid !== undefined) killTree(child.pid);
-        settle(child.exitCode);
+        settle(child.exitCode, child.signalCode ?? null);
       });
     };
     // A data chunk restarts the idle grace, so a large output that is still flowing is not cut.
@@ -130,7 +133,7 @@ export function runProcess(argv: string[], o: RunOptions): Promise<RunResult> {
     child.stdout.on("data", (chunk: Buffer) => { stdoutChunks.push(chunk); bump(); });
     child.stderr.on("data", (chunk: Buffer) => { stderrChunks.push(chunk); bump(); });
     // DEVIATIONS D-M2-T4-3: "close" (exit + stdio drained), so no tail bytes are lost.
-    child.on("close", (code: number | null) => settle(code));
+    child.on("close", (code: number | null, signal: string | null) => settle(code, signal));
     // D-1337-EXIT-SETTLE-1: "exit" starts a short bounded drain; "close" inside it settles at once.
     child.on("exit", () => {
       if (settled) return;

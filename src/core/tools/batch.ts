@@ -94,6 +94,12 @@ async function runCommand(cmd: string, shell: string | null, ctx: ToolContext, d
   });
   if (r.killed === "timeout") return stoppedAt(cmd, formatError("TIMEOUT", { ms: boundMs }));
   if (r.killed === "cancel") return stoppedAt(cmd, CANCELLED_LINE);
+  // D-BATCH-SIGNAL-1 (Loop-G G-4): the shell started and died by a signal (its own kill, an OOM,
+  // an outside kill). exitCode is null for that and for a spawn failure alike; the signal tells
+  // them apart, and the SPAWN_FAILED line's PATH advice is the wrong cause and the wrong fix here.
+  if (r.exitCode === null && r.signal !== null) {
+    return stoppedAt(cmd, "Killed by signal " + r.signal + ": " + shell + ". The shell started; the command, not the PATH, ended it.");
+  }
   if (r.exitCode === null && r.stdout.length === 0 && r.stderr.length === 0) {
     return stoppedAt(cmd, formatError("SPAWN_FAILED", { detail: shell }));
   }
@@ -252,6 +258,18 @@ export async function runBatch(input: unknown, ctx: ToolContext, boundMs: number
     let idx: Indexed;
     // D-BATCH-FRAMING-1: no counts line (the caller holds its commands and queries); the exit code only when it is news.
     const exitLine = last.exitCode === null || last.exitCode === 0 ? null : "exit " + last.exitCode;
+    // Loop-G G-3: exitLine alone dropped every earlier failure - a mid-batch non-zero exit with
+    // empty stderr left no trace in the reply. One line per failed command before the last, each
+    // naming its command (the block head form); the last command keeps the plain form above.
+    const failLines: string[] = [];
+    ran.forEach((r, i) => {
+      if (i < ran.length - 1 && r.exitCode !== null && r.exitCode !== 0) failLines.push(headOf(commands[i]).slice(0, -1) + ": exit " + r.exitCode);
+    });
+    // Loop-G G-4: the pool stops starting jobs after a stopped command, and the reply never said
+    // which commands that left un-run - the caller had to diff its own list. Name them.
+    const unrun = commands.slice(ran.length);
+    const notRunLine = unrun.length === 0 ? null
+      : "Not run: " + unrun.length + (unrun.length === 1 ? " command" : " commands") + " skipped: " + unrun.join("; ");
     // Step 8 template, `[...]` kept as written (D-M2-T11-1): the caller holds its queries.
     const footer = "more: ctx_search({queries:[...], source:" + JSON.stringify(label) + "})";
     let notice: string | null;
@@ -266,7 +284,8 @@ export async function runBatch(input: unknown, ctx: ToolContext, boundMs: number
       const cause = stop ?? (ctx.signal.aborted ? CANCELLED_LINE : idx.stop === "deadline" ? timeout : null);
       notice = cut === null ? stop : cause === null ? cut : cause + " " + cut;
       // The footer budget is reserved always, so printing it later never pushes the reply past OUTPUT_CAP.
-      const fixed = (exitLine === null ? 0 : bytes(exitLine) + 1) + (notice === null ? 0 : bytes(notice) + 1) + bytes(footer);
+      const fixed = (exitLine === null ? 0 : bytes(exitLine) + 1) + failLines.reduce((n, l) => n + bytes(l) + 1, 0)
+        + (notice === null ? 0 : bytes(notice) + 1) + (notRunLine === null ? 0 : bytes(notRunLine) + 1) + bytes(footer);
       const share = Math.floor((OUTPUT_CAP - fixed) / queries.length);
       const answered = answer(db, ctx, idx.ids, queries, share, idx.bodies);
       sections = answered.lines;
@@ -280,7 +299,7 @@ export async function runBatch(input: unknown, ctx: ToolContext, boundMs: number
     } finally {
       closeDb(db);
     }
-    const lines = [...(exitLine === null ? [] : [exitLine]), ...(notice === null ? [] : [notice]), ...sections, ...(showMore ? [footer] : [])];
+    const lines = [...failLines, ...(exitLine === null ? [] : [exitLine]), ...(notice === null ? [] : [notice]), ...(notRunLine === null ? [] : [notRunLine]), ...sections, ...(showMore ? [footer] : [])];
     return {
       text: capBytes(lines.join(LINE_SEP), OUTPUT_CAP).text, // step 10: final bound (D-M2-6)
       isError: false, // step 11
