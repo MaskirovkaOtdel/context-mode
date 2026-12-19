@@ -119,7 +119,7 @@ describe("C-03 journal timeout: a stalled journal never holds or fails a tool re
     assert.ok(r.content[0].text.includes(SKIPPED), r.content[0].text);
     assert.ok(ms < patience, `reply took ${ms} ms`);
     client.kill(); // drops the wedged writer thread with the server process
-    const db2 = new DatabaseSync(s.dbPath);
+    const db2 = new DatabaseSync(s.dbPath, { timeout: 15000 }); // busy-wait: the killed server's write lock clears asynchronously
     try {
       db2.exec("DROP TRIGGER IF EXISTS f7_stall");
     } finally {
