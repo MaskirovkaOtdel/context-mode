@@ -70,7 +70,7 @@ describe("G-8: upgrade npm spawns are time-bounded", { skip: process.platform ==
 
   test("upgrade() routes both npm spawns through the bounded helper", () => {
     const src = readFileSync(join(import.meta.dirname, "..", "src", "cli", "commands.ts"), "utf8");
-    assert.ok(!src.includes('spawnSync(npm,'), "no raw spawnSync(npm, ...) call remains");
+    assert.ok(!src.includes('spawnSync(npm, ["i"') && !src.includes('spawnSync(npm, ["root"'), "upgrade() holds no raw npm spawnSync call (only the helper may spawn npm)");
     assert.match(src, /spawnNpm\(npm, \["i", "-g", spec\], ui\.ctx\.env, NPM_INSTALL_TIMEOUT_MS\)/);
     assert.match(src, /spawnNpm\(npm, \["root", "-g"\], ui\.ctx\.env, NPM_ROOT_TIMEOUT_MS\)/);
   });

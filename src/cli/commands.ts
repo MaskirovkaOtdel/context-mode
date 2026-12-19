@@ -154,6 +154,17 @@ export function buildIssueReport(command: string, res: SetupResult, ui: Ui): { t
   return { text: redact(lines.join("\n"), ui.ctx), title };
 }
 
+// Loop-G G-8: the upgrade path's npm spawns run under a bound, like the gh spawns above (10s/60s).
+// A global install legitimately takes minutes on a slow registry, so its bound is the generous one;
+// `npm root -g` is a local lookup and gets the smaller one. A spawn that hits its bound returns
+// error.code "ETIMEDOUT", which upgrade() names in its FAIL line instead of hanging forever.
+export const NPM_INSTALL_TIMEOUT_MS = 300_000;
+export const NPM_ROOT_TIMEOUT_MS = 60_000;
+
+export function spawnNpm(npm: string, args: readonly string[], env: SetupContext["env"], timeoutMs: number) {
+  return spawnSync(npm, [...args], { env, encoding: "utf8", shell: process.platform === "win32", windowsHide: true, timeout: timeoutMs });
+}
+
 function ghReady(env: SetupContext["env"]): boolean {
   const r = spawnSync("gh", ["auth", "status"], { env, stdio: "ignore", timeout: 10_000, windowsHide: true });
   return r.status === 0;
@@ -382,15 +393,22 @@ async function upgrade(ui: Ui): Promise<number> {
     if (p.isCancel(ok)) return EXIT_SIGINT;
     if (!ok) return EXIT_OK;
   }
-  const shell = process.platform === "win32";
   progress(ui, `running ${install}`);
-  const r = spawnSync(npm, ["i", "-g", spec], { env: ui.ctx.env, encoding: "utf8", shell, windowsHide: true });
+  const r = spawnNpm(npm, ["i", "-g", spec], ui.ctx.env, NPM_INSTALL_TIMEOUT_MS);
   if (r.status !== 0) {
-    const why = (`${r.stderr ?? ""}`.trim().split("\n").pop() ?? "") || (r.error?.message ?? "");
+    const timedOut = (r.error as { code?: unknown } | undefined)?.code === "ETIMEDOUT";
+    const why = timedOut
+      ? `timed out after ${NPM_INSTALL_TIMEOUT_MS} ms`
+      : (`${r.stderr ?? ""}`.trim().split("\n").pop() ?? "") || (r.error?.message ?? "");
     err(`FAIL upgrade: ${install} exited ${r.status ?? "?"}${why ? `: ${why}` : ""}. Fix: ${install}`);
     return EXIT_FAIL;
   }
-  const root = `${spawnSync(npm, ["root", "-g"], { env: ui.ctx.env, encoding: "utf8", shell, windowsHide: true }).stdout ?? ""}`.trim();
+  const rootRun = spawnNpm(npm, ["root", "-g"], ui.ctx.env, NPM_ROOT_TIMEOUT_MS);
+  if ((rootRun.error as { code?: unknown } | undefined)?.code === "ETIMEDOUT") {
+    err(`FAIL upgrade: npm root -g timed out after ${NPM_ROOT_TIMEOUT_MS} ms. Fix: ${install}`);
+    return EXIT_FAIL;
+  }
+  const root = `${rootRun.stdout ?? ""}`.trim();
   const cli = path.join(root, "context-mode", "cli.mjs");
   if (!root || !existsSync(cli)) {
     err(`FAIL upgrade: ${cli} not found after ${install}. Fix: ${install}`);
