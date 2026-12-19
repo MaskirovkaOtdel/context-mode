@@ -40,8 +40,10 @@ export interface ConfigTarget {
 export function configEdits(c: ConfigTarget): [readonly string[], unknown][] { return [[c.key, c.value], ...(c.also ?? [])]; }
 
 /** Host settings files that may hold v1 hook commands (S-V1). rewrite = setup owns the hooks (D4: absolute form);
- *  drop = the installed package ships its own hooks, so a v1 copy would run twice. */
-export interface HookFile { file: string; mode: "rewrite" | "drop"; }
+ *  drop = the installed package ships its own hooks, so a v1 copy would run twice.
+ *  D-LJ2-JSONC-1: `format` is the host's own format for the file (default "json"); Gemini and Qwen read their
+ *  settings.json as JSONC - the same format their gates parse - so setup must read it that way too. */
+export interface HookFile { file: string; mode: "rewrite" | "drop"; format?: HostConfigFormat; }
 
 /** ADR-0020: the one hook channel setup writes. file = a host hook file under HOME (merged, user entries kept);
  *  plugin-list = an in-process plugin entry in a host config list (opencode); package = the installed package
@@ -317,8 +319,8 @@ function hookFilesFor(ctx: SetupContext, id: AgentId): HookFile[] {
     case "codex": return [{ file: agentPath(ctx, id, [CODEX_DIR, "hooks.json"]), mode: "rewrite" }];
     case "copilot-cli": return [{ file: agentPath(ctx, id, [COPILOT_DIR, "hooks", "context-mode.json"]), mode: "rewrite" }];
     case "claude-code": return [{ file: path.join(claudeDirOf(ctx.env, home), "settings.json"), mode: "drop" }];
-    case "gemini": return [{ file: path.join(geminiDirOf(ctx.env, home), "settings.json"), mode: "drop" }]; // D-R38-GEMINI-HOME-1
-    case "qwen": return [{ file: path.join(home, ".qwen", "settings.json"), mode: "drop" }];
+    case "gemini": return [{ file: path.join(geminiDirOf(ctx.env, home), "settings.json"), mode: "drop", format: "jsonc" }]; // D-R38-GEMINI-HOME-1
+    case "qwen": return [{ file: path.join(home, ".qwen", "settings.json"), mode: "drop", format: "jsonc" }];
     default: return [];
   }
 }

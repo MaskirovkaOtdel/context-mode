@@ -227,8 +227,12 @@ function chainEdit(prior: FileEdit, text: string, changes: Change[]): void {
 function planHookFile(row: CheckRow, hf: HookFile): FileEdit | undefined {
   const before = readOr(hf.file);
   if (before === undefined) return undefined;
+  // D-LJ2-JSONC-1: read the file in the host's own format by the one shared host-config parser, as
+  // planJsonKeys does (D-WIN-JSONC-1) - a strict JSON.parse here FAILed a host-valid JSONC
+  // settings.json (Gemini/Qwen comments, trailing commas) and the v1 hook cleanup never ran.
+  const format = hf.format ?? "json";
   let doc: unknown;
-  try { doc = JSON.parse(before); } catch (e) { throw new Error(parseFail(row, hf.file, e)); }
+  try { doc = parseHostConfig(row.id, hf.file, before, format); } catch (e) { throw new Error(parseFail(row, hf.file, e)); }
   if (!isObj(doc) || !isObj(doc.hooks)) return undefined;
   const changes: Change[] = [];
   const want = hookCommandString(row);
@@ -258,9 +262,9 @@ function planHookFile(row: CheckRow, hf: HookFile): FileEdit | undefined {
   }
   if (!changes.length) return undefined;
   let res;
-  try { res = editHostConfigText(row.id, hf.file, before, "json", [[["hooks"], doc.hooks]]); }
+  try { res = editHostConfigText(row.id, hf.file, before, format, [[["hooks"], doc.hooks]]); }
   catch (e) { if (e instanceof CtxError) throw new Error(parseFail(row, hf.file, e)); throw e; }
-  return { file: hf.file, before, after: res.text, changes, keys: res.edits.map((e) => ({ file: hf.file, ...e })), format: "json" };
+  return { file: hf.file, before, after: res.text, changes, keys: res.edits.map((e) => ({ file: hf.file, ...e })), format };
 }
 
 // Z-WIN-4 (D-WIN-HOOKMERGE-1): an own hook command is found by a stable marker, not by the full command string. The
