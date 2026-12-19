@@ -50,22 +50,20 @@ INSERT INTO ${GONE} SELECT id FROM (
 // still open, not while any server of the project runs. Many agents in one repo share one store, and some owner pid was
 // nearly always live, so the old project-wide gate never let retention run (3.5 GB in a month). With a live owner, the
 // warm sessions go in a temp table: a session a live host's record names, and a session with a row since the oldest live
-// owner started (sources by idx_sources_accessed; events by a binary search over seq, the rowid, as created_at grows
-// with it, then the rows from there on, NOT INDEXED so the planner takes the rowid range: 0.5 ms on 1M events, where
-// a created_at filter scans them all in 0.9 s). Steps 2 and 4 then take only the other sessions' sources; the size cap still
-// counts every byte, so the cold sessions go first, oldest accessed first.
+// owner started (sources by idx_sources_accessed; events evaluated directly by created_at). Steps 2 and 4 then take
+// only the other sessions' sources; the size cap still counts every byte, so the cold sessions go first, oldest
+// accessed first.
 const WARM = "temp.retention_warm";
 const NOT_WARM = " session_id NOT IN (SELECT session_id FROM " + WARM + ")";
-const WARM_EVENTS = `WITH RECURSIVE bs(lo, hi) AS (
-  SELECT (SELECT MIN(seq) FROM events), (SELECT MAX(seq) FROM events) + 1
-  UNION ALL
-  SELECT
-    CASE WHEN (SELECT created_at FROM events WHERE seq >= (lo + hi) / 2 ORDER BY seq LIMIT 1) >= ?1 THEN lo ELSE (lo + hi) / 2 + 1 END,
-    CASE WHEN (SELECT created_at FROM events WHERE seq >= (lo + hi) / 2 ORDER BY seq LIMIT 1) >= ?1 THEN (lo + hi) / 2 ELSE hi END
-  FROM bs WHERE lo < hi
-)
-INSERT OR IGNORE INTO ${WARM} SELECT session_id FROM events NOT INDEXED
-WHERE seq >= (SELECT lo FROM bs WHERE lo >= hi) AND created_at >= ?1`;
+// D-LC2-WARM-1 (Loop-C LC-2): the events side used to binary-search seq for the first row with created_at >= since,
+// on the assumption that created_at grows with seq. It does not: a spooled hook row keeps the time the hook took it
+// (D-1401-SPOOL-1), not the drain time, so a row applied late lands with a later seq and an earlier created_at, the
+// search boundary jumps past a live session's only recent row, and retention took that session's idle-aged sources.
+// No search on seq can be right without an ordering the rows do not have, and no aggregate probe repairs it (a MAX
+// over a seq range is not monotonic in the range either), so the warm set is evaluated as stated: one pass over
+// events per retention run, the same order of cost as the size cap's pass over sources + line_units in step 4, and
+// NOT INDEXED so the planner takes the plain table scan instead of walking a session index row by row.
+const WARM_EVENTS = `INSERT OR IGNORE INTO ${WARM} SELECT session_id FROM events NOT INDEXED WHERE created_at >= ?1`;
 
 // D-1524-RETENTION-SET-1 (#1524, reported by @Lcstyle): impl/02 §8.1 as set passes. Steps 2 and 4 put the ids in a temp
 // table; step 3 deletes their chunks, trigram rows and line units with one pass per table, then the source rows.
