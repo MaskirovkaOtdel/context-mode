@@ -5,7 +5,7 @@
 import { existsSync } from "node:fs";
 import type { DbHandle, ProjectContext, ToolContext, ToolReply } from "../contracts/types.ts";
 import { DOCTOR_TOOL_NAME, UPGRADE_TOOL_NAME } from "../contracts/constants.ts";
-import { closeDb, openDb } from "../store/db.ts";
+import { closeDb, inoOf, openDb } from "../store/db.ts";
 import { buildAfterReply, settled } from "../store/deferred.ts";
 import { appendEvent, ownCallRow } from "./append.ts";
 import { reportDetached } from "../hooks/fallback.ts";
@@ -18,23 +18,34 @@ const OWNER_TOOLS: ReadonlySet<string> = new Set([DOCTOR_TOOL_NAME, UPGRADE_TOOL
 export type OwnJournal = ((project: ProjectContext, ctx: ToolContext, name: string, reply: ToolReply) => Promise<void>) & { close(): Promise<void> };
 
 export function ownJournal(): OwnJournal {
-  const handles = new Map<string, Promise<DbHandle>>();
+  // D-1516-INPROC-INODE-1 (LC-5): each cached handle keeps the inode it was opened against, checked on
+  // every call exactly as hookDb checks its own (#1516). A heal swap or a rename-aside recreate replaces
+  // the file at dbPath; without the check every later row lands in the removed file and is silently lost.
+  const handles = new Map<string, Promise<{ db: DbHandle; ino: number }>>();
   const close = async (): Promise<void> => {
     const all = [...handles.values()];
     handles.clear();
-    for (const p of all) await p.then(closeDb, () => undefined);
+    for (const p of all) await p.then(({ db }) => closeDb(db), () => undefined);
   };
   return Object.assign(async (project: ProjectContext, ctx: ToolContext, name: string, reply: ToolReply): Promise<void> => {
     let opening = handles.get(project.dbPath);
+    if (opening !== undefined) {
+      const got = await opening.catch(() => undefined);
+      if (got === undefined || !got.db.raw.isOpen || got.ino !== inoOf(project.dbPath)) {
+        if (handles.get(project.dbPath) === opening) handles.delete(project.dbPath);
+        if (got !== undefined) closeDb(got.db);
+        opening = undefined;
+      }
+    }
     if (opening === undefined) {
       // D-1457-INPROC-DEFER-4: this open runs on the host's thread, so it stops before a step that indexes the existing
       // rows; D-1457-AFTER-REPLY-1 runs that step after the row, on a worker thread (ctx_doctor and ctx_upgrade run it here).
-      opening = openDb(project, { inCall: true });
+      opening = openDb(project, { inCall: true }).then((db) => ({ db, ino: inoOf(project.dbPath) }));
       handles.set(project.dbPath, opening);
-      opening.catch(() => handles.delete(project.dbPath));
+      opening.catch(() => { if (handles.get(project.dbPath) === opening) handles.delete(project.dbPath); });
     }
     try {
-      const db = await opening;
+      const db = (await opening).db;
       await settled(db.path); // D-1457-AFTER-REPLY-1: never the host thread in SQLite's busy wait on our own build
       appendEvent(db, ownCallRow(project, ctx, name, reply));
       // A store that ctx_upgrade mode "uninstall" removed stays removed: this open never creates one.

@@ -247,6 +247,12 @@ export function closeDb(db: DbHandle): void {
   }
 }
 
+/** The file identity of the store at `path`, -1 when it cannot be stat'ed. Cached handles compare it
+ *  before reuse: a heal or a rename-aside swaps the file at the path, and a connection kept from before
+ *  the swap writes into the removed inode forever (LC-1/LC-5). hookDb's #1516 guard is this same check;
+ *  it lives here so every per-path handle cache shares the one helper. */
+export const inoOf = (path: string): number => { try { return statSync(path).ino; } catch { return -1; } };
+
 // Meta writes join the caller's transaction when one is open (hooks call them inside withWrite,
 // impl/09 §4); otherwise they start their own BEGIN IMMEDIATE (DEVIATIONS D-M1-T5-1).
 function inWrite<T>(db: DbHandle, fn: (db: DbHandle) => T): T {

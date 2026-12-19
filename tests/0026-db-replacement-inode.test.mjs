@@ -89,7 +89,7 @@ function toolsIn(dbPath) {
   rmSync(dbPath + "-shm", { force: true });
   let outcome = "resolved";
   try { await writer.append(dbPath, row(dir, "after-remove")); }
-  catch (err) { outcome = err instanceof Error ? err.message : String(err); }
+  catch (err) { outcome = err?.code ?? (err instanceof Error ? err.message : String(err)); }
   console.log(JSON.stringify({ scenario: "remove", outcome }));
   rmSync(dir, { recursive: true, force: true });
 }

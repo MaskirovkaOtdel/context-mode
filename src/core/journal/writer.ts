@@ -15,17 +15,28 @@ import { NOW_ARGS, eventInsert } from "./append.ts";
 
 // One connection per store path. A store that is gone is never created here (ADR-0002 decision 3): the reply is DB_GONE.
 // The statements and the transaction are appendEvent's (BEGIN IMMEDIATE, ROLLBACK on error); created_at is taken inside it.
+// D-1516-WRITER-INODE-1 (LC-1): each cached connection keeps the inode it was opened against, re-stat'ed on
+// every message - hookDb's #1516 guard, inlined because this source is a self-contained data: URL module that
+// cannot import the shared inoOf (store/db.ts). A heal swap or a rename-aside replaces the file at the path;
+// without the check every later append commits into the unlinked old inode, resolves with a valid seq, and is
+// silently lost for the rest of the process lifetime.
 const WRITER_SOURCE = `
 import { parentPort, workerData as w } from "node:worker_threads";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 const open = new Map();
+function inoOf(path) { try { return statSync(path).ino; } catch { return -1; } }
 function handle(path) {
-  let db = open.get(path);
-  if (db === undefined && existsSync(path)) {
-    db = new DatabaseSync(path, { timeout: w.timeoutMs });
-    open.set(path, db);
+  let kept = open.get(path);
+  if (kept !== undefined) {
+    if (kept.db.isOpen && kept.ino === inoOf(path)) return kept.db;
+    open.delete(path);
+    try { kept.db.close(); } catch {}
+    kept = undefined;
   }
+  if (!existsSync(path)) return undefined;
+  const db = new DatabaseSync(path, { timeout: w.timeoutMs });
+  open.set(path, { db, ino: inoOf(path) });
   return db;
 }
 parentPort.on("message", (m) => {
