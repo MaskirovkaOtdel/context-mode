@@ -42,9 +42,15 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<void
     return finish(EMPTY);
   }
   // Steps 2-3: stdin, JSON. Unreadable input names no tool, so the answer is this host's allow shape, and the error is logged.
+  // D-HOOK-BOM-1: a leading U+FEFF (the UTF-8 BOM as Buffer.toString keeps it) is an encoding artefact, not
+  // malformed JSON - some Windows-side emitters prefix every payload with it (PowerShell 5.1 encodings), and
+  // JSON.parse rejecting it would fail the call open with raw undefined, which failureOutput can only allow:
+  // no flooding-tool deny, no journal row. Strip one leading BOM before parsing; anything else that does not
+  // parse keeps the fail-open path below.
   let raw: unknown;
   try {
-    raw = JSON.parse(await readStdin());
+    const text = await readStdin();
+    raw = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   } catch (err) {
     return finish(failed(agent, undefined, "stdin", err, env));
   }
