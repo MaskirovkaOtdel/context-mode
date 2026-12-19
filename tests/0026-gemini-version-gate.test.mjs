@@ -54,8 +54,9 @@ describe("B4: an unreadable Gemini version must not fail open to the newest keys
     assert.equal(geminiSettingsGate(s.env, s.home, s.cwd, undefined), undefined);
   });
 
-  test("version undefined: a user hooks.enabled=true wins over a system false, so no line", (t) => {
-    const s = sandbox(t, { user: { hooks: { enabled: true } }, system: { hooks: { enabled: false } } });
+  test("version undefined: the merge winner decides - a system hooks.enabled=true wins over a user false, so no line", (t) => {
+    // Gemini merges system above user (gemini-gate.ts header), so the system true is the winning value here.
+    const s = sandbox(t, { user: { hooks: { enabled: false } }, system: { hooks: { enabled: true } } });
     assert.equal(geminiSettingsGate(s.env, s.home, s.cwd, undefined), undefined);
   });
 
