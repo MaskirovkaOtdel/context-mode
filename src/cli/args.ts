@@ -97,6 +97,9 @@ export function parseFlags(cmd: Command, argv: readonly string[]): Flags {
         break;
       case "--agents": {
         const ids = value!.split(",").map((s) => s.trim()).filter(Boolean);
+        // Loop-G G-5: a value like "," passes the needs-a-value check but filters to no agents at all;
+        // an empty selection must not flow on as "check nothing, exit 0".
+        if (ids.length === 0) throw new UsageError(`--agents "${value}" names no agents: every entry in the list is empty.`);
         for (const id of ids) {
           if (!(AGENT_IDS as readonly string[]).includes(id)) throw badAgent(id);
         }
