@@ -78,9 +78,10 @@ describe("E-3 re-index supersede: the current version is the only version under 
     assert.equal(hits(db, project, "uniqueterm_v2", "b.md").length, 1, "b.md keeps its own version");
 
     // Same label, different kind: a path source and a content source are distinct identities.
-    storeTextSuperseding(db, project, "sess-1", "content", "a.md", V2, "text");
+    storeTextSuperseding(db, project, "sess-1", "content", "a.md", V1, "text");
     assert.equal(sourceRows(db, "a.md").length, 2, "the content source does not supersede the path source");
     storeTextSuperseding(db, project, "sess-1", "path", "a.md", V2, "text");
+    assert.equal(sourceRows(db, "a.md").length, 2, "the path re-index superseded only the path source");
     assert.equal(hits(db, project, "uniqueterm_v1", "a.md").length, 1, "only the content source still holds v1");
   });
 
