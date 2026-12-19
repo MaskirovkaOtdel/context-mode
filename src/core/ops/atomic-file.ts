@@ -1,7 +1,7 @@
 // DEVIATIONS D-WIN-ATOMIC-1. The one place that replaces a file by rename. On Windows a rename over a file that
 // another process holds open (the host watching settings.json, antivirus, an indexer) fails with EPERM/EBUSY/EACCES;
 // the hold is short, so retry a few times, then fail with the file name and what to close.
-import { mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { ATOMIC_RENAME_BUSY_CODES, ATOMIC_RENAME_DELAY_MS, ATOMIC_RENAME_RETRIES, ATOMIC_TMP_MARK, ATOMIC_TMP_PREFIX } from "../contracts/constants.ts";
@@ -64,14 +64,37 @@ export function removeTmpFile(tmp: string, opts: AtomicOptions = {}): void {
   try { unlinkWithRetry(tmp, opts); } catch { /* leftover tmp file; the caller reports the write error */ }
 }
 
-/** Write `text` to a tmp file next to `file`, then rename it over `file`. On failure the tmp file is removed,
- *  the old `file` is untouched, and the error names `file`. */
+/** D-ATOMIC-LINK-1 (LB-2): the file a write to `file` must actually replace, and the mode the replacement
+ *  must carry. A symlinked target (the dotfiles-manager layout: stow, chezmoi, yadm) resolves to its real
+ *  file, so the rename lands there and the link survives; a plain path resolves to itself. The mode comes
+ *  from the resolved file when it exists, so a private config does not come back with the fresh tmp file's
+ *  umask mode. A dangling link's realpath throws on purpose: the write fails naming `file` instead of
+ *  silently severing the link. On Windows lstat/realpath follow the same contract for the links Node can
+ *  create and a rename over the resolved path is the ordinary replace, so this stays safe there. */
+function writeTarget(file: string): { target: string; mode?: number } {
+  let link = false;
+  try { link = lstatSync(file).isSymbolicLink(); } catch { return { target: file }; } // no file yet: plain write
+  if (!link) {
+    try { return { target: file, mode: statSync(file).mode & 0o777 }; } catch { return { target: file }; }
+  }
+  const target = realpathSync(file);
+  try { return { target, mode: statSync(target).mode & 0o777 }; } catch { return { target }; }
+}
+
+/** Write `text` to a tmp file next to the resolved target of `file`, then rename it over that target
+ *  (D-ATOMIC-LINK-1: through a symlink, with the existing file's mode carried onto the tmp file first).
+ *  On failure the tmp file is removed, the old file is untouched, and the error names `file`. */
 export function atomicWriteFile(file: string, text: string, opts: AtomicOptions = {}): void {
-  mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = path.join(path.dirname(file), `${ATOMIC_TMP_PREFIX}${path.basename(file)}${ATOMIC_TMP_MARK}${process.pid}`);
+  let resolved: { target: string; mode?: number };
+  try { resolved = writeTarget(file); } catch (e) { throw replaceFailure(file, e); }
+  const { target, mode } = resolved;
+  mkdirSync(path.dirname(target), { recursive: true });
+  const tmp = path.join(path.dirname(target), `${ATOMIC_TMP_PREFIX}${path.basename(target)}${ATOMIC_TMP_MARK}${process.pid}`);
   try {
     writeFileSync(tmp, text);
-    renameWithRetry(tmp, file, opts);
+    // Mode bits are POSIX: on Windows chmodSync only toggles the read-only flag, which would fight the rename.
+    if (mode !== undefined && process.platform !== "win32") chmodSync(tmp, mode);
+    renameWithRetry(tmp, target, opts);
   } catch (e) {
     removeTmpFile(tmp, opts);
     throw replaceFailure(file, e);
