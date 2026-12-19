@@ -2,7 +2,7 @@
 // its hooks (live, temp HOME, fake model; `gemini extensions list` showed the extension enabled in each case):
 //   - hooksConfig.enabled=false in the merged settings (system > workspace > user > system defaults), bundle key "hooksConfig.enabled";
 //   - our hook command named in hooksConfig.disabled (union of the scopes);
-//   - admin.extensions.enabled=false (ExtensionManager loads no extension);
+//   - admin.extensions.enabled=false in the merged settings (ExtensionManager loads no extension);
 //   - the extension disabled for the workspace scope only (`Enabled (Workspace): false`).
 // Doctor and setup only read these files; they never write a user's setting.
 // #1539 D-1539-GEMINI-HOOK-KEYS-1: the keys that switch extension hooks on follow the Gemini CLI version (real packages
@@ -97,10 +97,12 @@ function ownHookEntry(entry: unknown): boolean {
  *  version, which picks the keys it reads (undefined: the 0.28+ keys). */
 export function geminiSettingsGate(env: Env, home: string, cwd: string, version?: string): string | undefined {
   const srcs = sources(env, home, cwd);
-  for (const s of srcs) {
-    if (hostConfigValueAt(s.doc, ["admin", "extensions", "enabled"]) === false) {
-      return `${s.file}: admin.extensions.enabled is false, so gemini loads no extension and runs no context-mode hook; an administrator must change it`;
-    }
+  // LB-1: admin.extensions.enabled merges per-key like every other boolean in this gate - the last scope in
+  // precedence order that sets it is the value Gemini runs with, so an overridden false (e.g. system-defaults
+  // false, system true) must not FAIL; only the winning false does, and the line names the winning file.
+  const admin = winner(srcs, ["admin", "extensions", "enabled"]);
+  if (admin?.value === false) {
+    return `${admin.file}: admin.extensions.enabled is false, so gemini loads no extension and runs no context-mode hook; an administrator must change it`;
   }
   const keys = hookKeys(version);
   const tools = winner(srcs, ["tools", "enableHooks"]);
