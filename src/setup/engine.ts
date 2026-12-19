@@ -589,6 +589,13 @@ function opencodeListCheck(bin: string, major: number, env: SetupContext["env"])
  *  with no terminal it prints "GitHub Copilot CLI was not found. ..." and exits 127. All its variants share that prefix. */
 export const HOST_BROKEN_PREFIX = "host broken: run ";
 const HOST_BROKEN: Partial<Record<string, readonly { text: string; prefix: string; fix: string; cause?: string; alt?: { word: string; fix: string } }[]>> = {
+  // B3 (Deep Audit Lane B, 2026-12-19): claude and pi launch through the same npm shim shape as codex/qwen/gemini
+  // (claude: @anthropic-ai/claude-code's entry; pi: @earendil-works/pi-coding-agent/dist/cli.js), so the same
+  // "Cannot find module" stop names their own reinstall lines. Both were missing, so each fell through to a plain
+  // FAIL and the setup fix loop.
+  claude: [
+    { text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @anthropic-ai/claude-code@latest" },
+  ],
   copilot: [
     { text: "no platform package found", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @github/copilot" },
     { text: "GitHub Copilot CLI was not found", prefix: "copilot not installed: run ", fix: "npm install -g @github/copilot" },
@@ -624,6 +631,9 @@ const HOST_BROKEN: Partial<Record<string, readonly { text: string; prefix: strin
   opencode: [
     { text: "is not compatible with the version of Windows", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g opencode-ai@latest",
       alt: { word: "@opencode", fix: "npm install -g @opencode/cli@latest" } },
+  ],
+  pi: [
+    { text: "Cannot find module", prefix: HOST_BROKEN_PREFIX, fix: "npm install -g @earendil-works/pi-coding-agent@latest" },
   ],
   // #1535 D-1535-QWEN-CATALOG-1: qwen 1.0 checks its model settings before a command runs (ModelNotAvailableError): "Main
   // model ... not found in its catalog. ... Run /auth to sign in again, or /model to choose another model.", exit 1.
