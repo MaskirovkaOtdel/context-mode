@@ -982,7 +982,9 @@ export const UPGRADE_DATA_DELETED = "user data deleted"; // uninstall step 4 wit
 // No agent clones a branch: the agent's own updater (or npm for the setup-route agents) fetches the latest release.
 export const UPGRADE_HOST_COMMAND: Readonly<Record<AgentId, string>> = Object.freeze({
   "claude-code": "claude plugin marketplace update context-mode && claude plugin update context-mode@context-mode",
-  codex: "codex plugin marketplace upgrade context-mode",
+  // LF-S2: Codex binds hook trust to the plugin contents, so setup must re-run after every plugin update
+  // or the updated hooks stay untrusted and never run (docs/install/codex.md).
+  codex: "codex plugin marketplace upgrade context-mode && context-mode setup --agents codex",
   gemini: "gemini extensions update context-mode",
   qwen: "qwen extensions update context-mode",
   pi: "pi update --extensions",
@@ -991,7 +993,9 @@ export const UPGRADE_HOST_COMMAND: Readonly<Record<AgentId, string>> = Object.fr
   "copilot-cli": "npm i -g context-mode && context-mode setup --agents copilot-cli",
   vscode: "npm i -g context-mode && context-mode setup --agents vscode",
   kiro: "npm i -g context-mode && context-mode setup --agents kiro",
-  zcode: "npm i -g context-mode && context-mode setup --agents zcode",
+  // LF-S1: ZCode loads the native marketplace plugin, so its update is the plugin update
+  // (docs/install/zcode.md); npm+setup updated only the standalone CLI and left the loaded copy stale.
+  zcode: "zcode plugins update context-mode@context-mode",
 });
 // D-RELEASE-COMMENT-CLI-1: the update of the context-mode CLI itself (setup, doctor and their issue reports run from it).
 export const CLI_UPDATE_COMMAND = "npm i -g context-mode";
