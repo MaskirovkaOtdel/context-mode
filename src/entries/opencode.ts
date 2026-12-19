@@ -151,7 +151,10 @@ export async function setupLegacy(app: OpenCodeApp) {
   const turnOf = (sessionId: string): number => turns.get(sessionId) ?? 0;
 
   // §4.4 step 2, §4.6: the first hook seen for a session computes the one system payload (the
-  // SessionStart lines handleHook returns, then INSTRUCTIONS). It is never recomputed (Q12).
+  // SessionStart lines handleHook returns, then INSTRUCTIONS). It is never recomputed (Q12) -
+  // the one exception is a compaction: the compacting hook drops the memo (below), so the next
+  // computation runs the SessionStart dispatch that consumes the pending-compact marker and
+  // carries the state block (D-LA2-OC-COMPACT-1).
   function payloadFor(sessionId: string): Promise<string> {
     let p = payloads.get(sessionId);
     if (p === undefined) {
@@ -254,9 +257,15 @@ export async function setupLegacy(app: OpenCodeApp) {
     },
 
     // PreCompact: handleHook sets the pending-compact marker the next session payload reads (§4.6 step 2).
+    // D-LA2-OC-COMPACT-1: that marker is consumed only by the SessionStart dispatch inside a payload
+    // computation, and payloadFor memoises per session - so without this drop a compaction inside a
+    // live plugin instance would never deliver its state block (the memo would be served forever and
+    // the marker left in meta). Dropping the memo makes the next payloadFor of this same instance
+    // recompute, consume the marker and carry the block; the recomputed payload memoises again.
     "experimental.session.compacting": async (input: { sessionID?: string }) => {
       const sessionId = input.sessionID ?? "";
       await call({ type: "compaction", sessionID: sessionId, turn: turnOf(sessionId) });
+      payloads.delete(sessionId);
     },
 
     // step-finish is the Usage event (D-M5-arch-2): one cost row per (session, turn), deduped by the store.
