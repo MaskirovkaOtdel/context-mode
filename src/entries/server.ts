@@ -205,13 +205,23 @@ export function scratchpadOf(meta: Record<string, unknown> | undefined, env: Nod
   const uid = process.getuid?.();
   const envKey = HOST_SESSION_ENV[CC_AGENT];
   const sid = metaString(meta, CC_SESSION_META) ?? (envKey === undefined ? undefined : env[envKey]);
-  if (uid === undefined || sid === undefined || sid === "" || sid === "." || sid === ".." || sid.includes("/")) return undefined;
+  // D-C06-SCRATCHPAD-1: "\\" is a separator on Windows, so an id carrying one (a traversal
+  // "..\\..\\x", a drive path, a UNC prefix) would escape the join below on that platform;
+  // reject it on every platform, as "/" already was, plus a bare drive prefix on win32.
+  if (uid === undefined || sid === undefined || sid === "" || sid === "." || sid === ".." || sid.includes("/") || sid.includes("\\")) return undefined;
+  if (process.platform === "win32" && /^[A-Za-z]:/.test(sid)) return undefined;
   const userDir = join(env[CC_TMP_ENV] || CC_TMP_DEFAULT, CC_USER_DIR_PREFIX + uid);
   const key = userDir + "\0" + sid;
   const hit = scratchpads.get(key);
   if (hit !== undefined) return hit;
   if (!ownDir(userDir, uid)) return undefined;
-  for (const slug of readdirSync(userDir)) {
+  let slugs: string[];
+  try {
+    slugs = readdirSync(userDir);
+  } catch {
+    return undefined; // removed or unreadable since ownDir passed: no scratchpad, not an error
+  }
+  for (const slug of slugs) {
     const sessionDir = join(userDir, slug, sid);
     const dir = join(sessionDir, CC_SCRATCHPAD_DIR);
     if (!ownDir(dir, uid) || !ownDir(sessionDir, uid) || !ownDir(join(userDir, slug), uid)) continue;
