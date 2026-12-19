@@ -552,6 +552,28 @@ function requeue(claimed: string, base: string, op: SpoolOp, now: SpoolOp): void
  * Returns true when the lock is busy (the file goes back to the queue and the drain stops), false otherwise.
  */
 export function drain(project: ProjectContext, db: DbHandle): boolean {
+  return drainPass(project, db, hookRun());
+}
+
+/**
+ * D-LA1-SPOOL-COMPACT-1: drain the spool dry, with no drain-time budget. A compaction reads its state
+ * rows and snapshots the recall boundary (markCompacted: MAX(seq)) from events alone, so a row still
+ * queued here would miss the state block AND land above the boundary when it finally drains, which
+ * readRecallRows reads as "still in live context" - lost both ways. The run clock here never spends
+ * (start at +Infinity), so neither the pass loop nor a large output's pieces pause for a later run;
+ * passes repeat until one applies nothing (queue empty, or only a live drainer's fresh claims remain).
+ * Returns true when the lock is busy, like drain: what is queued then stays queued.
+ */
+export function drainAll(project: ProjectContext, db: DbHandle): boolean {
+  const run: HookRun = { start: Number.POSITIVE_INFINITY, pieces: 0 };
+  for (;;) {
+    const applied = run.pieces;
+    if (drainPass(project, db, run)) return true;
+    if (run.pieces === applied) return false;
+  }
+}
+
+function drainPass(project: ProjectContext, db: DbHandle, run: HookRun): boolean {
   const dir = spoolDir(project);
   let names: string[];
   try {
@@ -559,7 +581,6 @@ export function drain(project: ProjectContext, db: DbHandle): boolean {
   } catch {
     return false; // no spool dir: nothing waits
   }
-  const run = hookRun();
   for (const name of names.sort()) {
     if (spent(run)) return false;
     const claimed = claim(dir, name);

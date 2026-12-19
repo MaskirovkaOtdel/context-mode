@@ -38,7 +38,7 @@ import { chunkText } from "../index/chunk.ts";
 import { moreLine, selectChunksInMemory } from "../index/select.ts";
 import { shapeDigest } from "../index/shape.ts";
 import { appendDetached } from "./detached.ts";
-import { answered, beginHookRun, hookDb, hookRun, indexAfterAnswer, readSeen, writeDetached, writeOrSpool, type SpoolOp } from "./spool.ts";
+import { answered, beginHookRun, drainAll, hookDb, hookRun, indexAfterAnswer, readSeen, writeDetached, writeOrSpool, type SpoolOp } from "./spool.ts";
 import { askedWords } from "./handle-query.ts";
 import { answerDecisions, askOptionLabels, optionEchoDecision, type DecisionPart } from "./decision.ts";
 import { shouldHint } from "./throttle.ts";
@@ -170,9 +170,23 @@ function withPrefix(template: string, row: AdapterRow): string {
 
 // ---------- §4.3 SessionStart ----------
 
+// D-LA1-SPOOL-COMPACT-1: before a compaction snapshots the recall boundary or builds the state block,
+// land every spooled hook write (drainAll). A row still queued in the spool is not in events: it would
+// miss the block, and the boundary (MAX(seq) at markCompacted) would sit below the seq it receives when
+// it finally drains, so readRecallRows would class it as still in live context and never recall it.
+// A failed drain never blocks the compaction: the rows stay queued for the next hook write, as before.
+function drainBeforeCompact(project: ProjectContext, db: DbHandle): void {
+  try {
+    drainAll(project, db);
+  } catch {
+    // the spool keeps the rows; the compaction goes on without them
+  }
+}
+
 // D6: "host" sends the fixed pointer line only; "none" sends the full renderState block (§4.3 step 1.3,
 // §4.4 step 2.4). Rows are this session's journal, read once per compact delivery.
-function compactText(db: DbHandle, ev: CanonicalHookEvent, row: AdapterRow): string {
+function compactText(project: ProjectContext, db: DbHandle, ev: CanonicalHookEvent, row: AdapterRow): string {
+  drainBeforeCompact(project, db); // D-LA1-SPOOL-COMPACT-1: rows spooled since PreCompact still reach the block
   if (row.compactSummary === "host") return prefixToolNames(COMPACT_POINTER_LINE, row.toolNamePrefix);
   return renderState(readStateRows(db, ev.sessionId), ev.turn ?? 0, undefined, row.toolNamePrefix);
 }
@@ -190,8 +204,12 @@ async function sessionStart(ev: CanonicalHookEvent, row: AdapterRow, project: Pr
       reportDetached(ev.agent, "session", err, "hooks: session record write failed: " + message(err) + "\n");
     }
   }
-  if (ev.source === "compact" && hasRecall(row)) markCompacted(await hookDb(project), ev.sessionId);
-  if (ev.source === "compact") endLostBets(await hookDb(project), ev.sessionId); // D-0027-LOSTBET-1
+  if (ev.source === "compact") {
+    const db = await hookDb(project);
+    drainBeforeCompact(project, db); // D-LA1-SPOOL-COMPACT-1: before the boundary snapshot below
+    if (hasRecall(row)) markCompacted(db, ev.sessionId);
+    endLostBets(db, ev.sessionId); // D-0027-LOSTBET-1
+  }
   if (ev.source === "compact" && row.compactDelivery === "sessionstart") {
     const db = await hookDb(project);
     // A23, #1396: the host sends one SessionStart(compact) per compaction with the same session id. The
@@ -199,13 +217,13 @@ async function sessionStart(ev: CanonicalHookEvent, row: AdapterRow, project: Pr
     // delivery of the same compaction (no new row in between) stays silent.
     const onceKey = COMPACT_STATE_KEY + ":" + lastSessionSeq(db, ev.sessionId);
     if (!shouldHint(db, ev.sessionId, onceKey)) return ALLOW;
-    return { kind: "hint", text: compactText(db, ev, row), onceKey };
+    return { kind: "hint", text: compactText(project, db, ev, row), onceKey };
   }
   const db = await hookDb(project);
   // impl/12 §4.6 step 2, D-M5-P2-4: the OpenCode plugin's one `context` call per session reads and clears
   // the pending-compact marker here (handleHook is the one DB path); its stdout is the cache-stable payload.
   if (row.compactDelivery === "opencode-cache" && metaTake(db, PENDING_COMPACT_META_PREFIX + ev.sessionId) !== null) {
-    return { kind: "hint", text: compactText(db, ev, row), onceKey: PENDING_COMPACT_KEY };
+    return { kind: "hint", text: compactText(project, db, ev, row), onceKey: PENDING_COMPACT_KEY };
   }
   if (!shouldHint(db, ev.sessionId, RESUME_HINT_KEY)) return ALLOW;
   return { kind: "hint", text: withPrefix(RESUME_HINT, row), onceKey: RESUME_HINT_KEY }; // D-M3-H2-2
@@ -234,7 +252,7 @@ async function userPromptSubmit(ev: CanonicalHookEvent, row: AdapterRow, project
     const db = await hookDb(project);
     // §4.4 step 2.2: DELETE ... RETURNING inside BEGIN IMMEDIATE, so the delivery fires once.
     if (metaTake(db, PENDING_COMPACT_META_PREFIX + ev.sessionId) !== null) {
-      return { kind: "hint", text: compactText(db, ev, row), onceKey: PENDING_COMPACT_KEY };
+      return { kind: "hint", text: compactText(project, db, ev, row), onceKey: PENDING_COMPACT_KEY };
     }
   }
   if (resume !== null) return resume;
@@ -882,6 +900,7 @@ export function sourceRowOf(project: ProjectContext, sessionId: string, label: s
 
 async function preCompact(ev: CanonicalHookEvent, row: AdapterRow, project: ProjectContext): Promise<Decision> {
   const db = await hookDb(project);
+  drainBeforeCompact(project, db); // D-LA1-SPOOL-COMPACT-1: before markCompacted's boundary snapshot
   metaSet(db, PENDING_COMPACT_META_PREFIX + ev.sessionId, PENDING_COMPACT_FLAG);
   if (hasRecall(row)) markCompacted(db, ev.sessionId);
   endLostBets(db, ev.sessionId); // D-0027-LOSTBET-1
