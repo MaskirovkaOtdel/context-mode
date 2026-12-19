@@ -230,10 +230,29 @@ export function applyMigrations(db: DatabaseSync, fromVersion: number, opts?: { 
   db.exec(PRAGMAS);
   db.exec("BEGIN IMMEDIATE");
   try {
-    for (const step of MIGRATIONS) {
-      if (step.version > fromVersion && step.version <= to) db.exec(step.sql);
+    // LC-3: fromVersion was read before the lock, and a concurrent opener may have
+    // migrated while this one waited on BEGIN IMMEDIATE - the steps are not all
+    // idempotent (V7 is ALTER TABLE ADD COLUMN), so re-running them fails with a raw
+    // "duplicate column name". Re-read user_version under the lock, as the deferred
+    // build worker already does (store/deferred.ts), and run only the steps still
+    // above the version actually found; the target is recomputed from it too, so an
+    // inCall open still stops before the first row-indexing step. Skipped for
+    // fromVersion 0: that is createAtomically's private temp build, which no other
+    // opener can see (a published file is never version 0), and the temp handle
+    // must stay free of prepared statements (D-1501-BUN-VNODE-1).
+    let at = fromVersion;
+    let foundTo = to;
+    if (fromVersion > 0) {
+      at = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+      if (at > SCHEMA_VERSION) {
+        throw new CtxError("SCHEMA_STALE", { found: at, want: SCHEMA_VERSION });
+      }
+      foundTo = targetVersion(at, opts?.inCall === true);
     }
-    db.exec(`PRAGMA user_version = ${to}`);
+    for (const step of MIGRATIONS) {
+      if (step.version > at && step.version <= foundTo) db.exec(step.sql);
+    }
+    if (foundTo > at) db.exec(`PRAGMA user_version = ${foundTo}`);
     db.exec("COMMIT");
   } catch (err) {
     // A failed BEGIN (busy past DB_TIMEOUT_MS) opens no transaction; a bare ROLLBACK would throw
