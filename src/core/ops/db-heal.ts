@@ -2,11 +2,13 @@
 // Runs only after D8's integrity_check sub-check failed. Sole live owner -> healLossless; else, or if
 // healLossless throws -> rename context.db, -wal, -shm aside as <file>.<ts>.bak and recreate via openDb.
 // All file steps are synchronous: no other code of this process runs between the copy and the swap.
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   D8_HEALED_LOSSLESS_DETAIL,
   D8_HEALED_RECREATE_DETAIL,
+  D8_HEAL_SKIPPED_CONCURRENT_DETAIL,
+  D8_HEAL_SKIPPED_CONCURRENT_FIX,
   D8_ORPHAN_HEALED_DETAIL,
   D8_ORPHAN_HEALED_FIX,
   D8_ORPHAN_MOVE_FAILED,
@@ -42,10 +44,58 @@ function integrityOk(rows: unknown[]): boolean {
 }
 
 /**
+ * D-LC4-HEAL-ABORT-1: the source store changed while healLossless was building its copy, so the swap
+ * was skipped. A distinct class, not a CtxError: healD8 must NOT treat it as a heal failure and fall
+ * into the rename-aside recreate (that would discard the live store the abort exists to protect).
+ */
+export class HealConcurrentWriteError extends Error {
+  constructor() {
+    super("context.db changed during the heal; the swap was skipped and nothing was changed");
+    this.name = "HealConcurrentWriteError";
+  }
+}
+
+/**
+ * A commit by another connection always moves at least one of these two signals (both verified against
+ * node:sqlite): PRAGMA data_version read on a held connection counts the commits other connections made
+ * since it opened, and a WAL-mode commit appends frames to the -wal (size/mtime move; a foreign checkpoint
+ * moves the main file instead, and bumps data_version too). The -shm is left out on purpose: this heal's
+ * own reads legitimately move its read marks. A false positive (a foreign checkpoint with no new rows)
+ * only costs a skipped heal that a re-run can redo; a false negative would lose committed rows.
+ */
+interface SourceFingerprint { dataVersion: number; db: string; wal: string; }
+
+function fileFingerprint(path: string): string {
+  try {
+    const s = statSync(path, { bigint: true });
+    return `${s.ino}:${s.size}:${s.mtimeNs}`;
+  } catch {
+    return "absent";
+  }
+}
+
+function sourceFingerprint(src: import("node:sqlite").DatabaseSync, dbPath: string): SourceFingerprint {
+  const row = src.prepare("PRAGMA data_version").get() as { data_version: number };
+  return { dataVersion: row.data_version, db: fileFingerprint(dbPath), wal: fileFingerprint(dbPath + DB_WAL_SUFFIX) };
+}
+
+function sameFingerprint(a: SourceFingerprint, b: SourceFingerprint): boolean {
+  return a.dataVersion === b.dataVersion && a.db === b.db && a.wal === b.wal;
+}
+
+/**
  * Lossless heal: read-only open, VACUUM INTO <db>.heal, rebuild indexes and switch the copy to WAL,
  * check it, then swap it in. VACUUM INTO reads the WAL too, so the old -wal/-shm hold nothing the copy
  * lacks; they go before the rename, else SQLite would replay stale frames onto the new file
  * (DEVIATIONS D-M5-D5-2). Throws on any failure; the temp file never survives.
+ *
+ * D-LC4-HEAL-ABORT-1: VACUUM INTO snapshots the store when it runs, but the copy then spends seconds
+ * in REINDEX + integrity_check. The "sole live owner" gate counts server owner files only - hook
+ * processes and in-process hosts hold none and keep committing through any real doctor run - and every
+ * row they commit after the snapshot lives only in the live -wal the swap deletes. So the source is
+ * fingerprinted before the snapshot and re-checked as the last step before the swap; any change aborts
+ * with HealConcurrentWriteError and leaves the original file untouched. The check-to-rename remainder
+ * is synchronous, so the residual window is that final instant, not the whole heal.
  */
 export async function healLossless(dbPath: string): Promise<void> {
   const { DatabaseSync } = (await import(SQLITE_MODULE)) as typeof import("node:sqlite");
@@ -54,17 +104,19 @@ export async function healLossless(dbPath: string): Promise<void> {
   try {
     const src = openReadOnlyHandle({ DatabaseSync } as typeof import("node:sqlite"), dbPath, { queryOnly: false }); // D-R44-OC-SQLITE-RO-1
     try {
+      const before = sourceFingerprint(src, dbPath);
       src.prepare("VACUUM INTO ?").run(tmp);
+      const copy = new DatabaseSync(tmp, { timeout: DB_TIMEOUT_MS });
+      try {
+        copy.exec("REINDEX"); // a broken index is copied as-is; rebuild it from the table rows
+        copy.exec("PRAGMA journal_mode = WAL"); // VACUUM INTO writes a rollback-journal file
+        if (!integrityOk(copy.prepare(PRAGMA_INTEGRITY_CHECK).all())) throw new CtxError("DB_CORRUPT");
+      } finally {
+        copy.close(); // last connection: SQLite checkpoints and removes the copy's -wal/-shm
+      }
+      if (!sameFingerprint(before, sourceFingerprint(src, dbPath))) throw new HealConcurrentWriteError();
     } finally {
       src.close();
-    }
-    const copy = new DatabaseSync(tmp, { timeout: DB_TIMEOUT_MS });
-    try {
-      copy.exec("REINDEX"); // a broken index is copied as-is; rebuild it from the table rows
-      copy.exec("PRAGMA journal_mode = WAL"); // VACUUM INTO writes a rollback-journal file
-      if (!integrityOk(copy.prepare(PRAGMA_INTEGRITY_CHECK).all())) throw new CtxError("DB_CORRUPT");
-    } finally {
-      copy.close(); // last connection: SQLite checkpoints and removes the copy's -wal/-shm
     }
     rmSync(dbPath + DB_WAL_SUFFIX, { force: true });
     rmSync(dbPath + DB_SHM_SUFFIX, { force: true });
@@ -96,7 +148,13 @@ export async function healD8(input: HealD8Input): Promise<DoctorRow> {
       await healLossless(project.dbPath);
       const { fixCommand: _omit, ...rest } = row; // PASS rows carry no fix
       return { ...rest, status: "PASS", detail: D8_HEALED_LOSSLESS_DETAIL };
-    } catch {
+    } catch (err) {
+      // D-LC4-HEAL-ABORT-1: the heal skipped its swap because another process is writing the store.
+      // The original file is intact and still the live store; renaming it aside here would discard
+      // exactly what the abort protected. Report the skip and let a later doctor run retry the heal.
+      if (err instanceof HealConcurrentWriteError) {
+        return { ...row, status: "FAIL", detail: D8_HEAL_SKIPPED_CONCURRENT_DETAIL, fixCommand: D8_HEAL_SKIPPED_CONCURRENT_FIX };
+      }
       // impl/07 §5 step 7: "or if healLossless itself throws" -> rename aside and recreate
     }
   }

@@ -733,6 +733,10 @@ export const D8_INTEGRITY_DETAIL = "integrity_check failed";
 export const D8_INTEGRITY_FIX = "doctor will heal context.db on the next run";
 export const D8_HEALED_LOSSLESS_DETAIL = "healed (lossless)";
 export function D8_HEALED_RECREATE_DETAIL(ts: string): string { return `healed by recreate — old data kept at context.db.${ts}.bak`; }
+// D-LC4-HEAL-ABORT-1: another process committed to context.db while the lossless heal was building its copy;
+// swapping the copy in would have discarded those rows, so the heal skipped the swap and changed nothing.
+export const D8_HEAL_SKIPPED_CONCURRENT_DETAIL = "not healed: another process wrote to context.db during the heal, so the swap was skipped and nothing was changed";
+export const D8_HEAL_SKIPPED_CONCURRENT_FIX = "close the other context-mode sessions and hooks for this project, then run ctx_doctor again";
 export const INTEGRITY_OK = "ok"; // PRAGMA integrity_check single-row pass value
 export const HEAL_BACKUP_SUFFIX = ".bak"; // <file>.<ts>.bak
 // D-ORPHAN-WAL-1: context.db missing, its -wal/-shm left. D8 names each file and its size; the heal moves them whole
