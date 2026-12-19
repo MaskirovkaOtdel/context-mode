@@ -12,6 +12,10 @@
 //   - 0.24-0.25: `(tools.enableHooks ?? true) && (hooks.enabled ?? false)`;
 //   - 0.26-0.27: `(tools.enableHooks ?? true) && (hooksConfig.enabled ?? true)`;
 //   - 0.28.0 and later, or a version doctor cannot read: hooksConfig.enabled only.
+// B4 D-B4-GEMINI-UNKNOWN-1: the cannot-read case fails open - a pre-0.28 host whose package version doctor cannot
+// read is checked against the newest keys only and can PASS while running no hooks. The gate therefore also honours
+// the older eras' explicit disables when the version is unknown: tools.enableHooks=false (read on 0.21-0.27) and
+// hooks.enabled=false (read on 0.24-0.25) are named instead of passed over in silence.
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -94,7 +98,7 @@ function ownHookEntry(entry: unknown): boolean {
 }
 
 /** One line (what stops the hooks, and the fix), or undefined when no setting gates our hooks. version: the Gemini CLI
- *  version, which picks the keys it reads (undefined: the 0.28+ keys). */
+ *  version, which picks the keys it reads (undefined: the 0.28+ keys, plus the older eras' explicit disables - B4). */
 export function geminiSettingsGate(env: Env, home: string, cwd: string, version?: string): string | undefined {
   const srcs = sources(env, home, cwd);
   for (const s of srcs) {
@@ -117,6 +121,18 @@ export function geminiSettingsGate(env: Env, home: string, cwd: string, version?
   const hooksConfig = keys === "both" || keys === "hooksConfig" ? winner(srcs, ["hooksConfig", "enabled"]) : undefined;
   if (hooksConfig?.value === false) {
     return `${hooksConfig.file}: hooksConfig.enabled is false, so gemini runs no hook; set it to true`;
+  }
+  // D-B4-GEMINI-UNKNOWN-1: keys fell back to the newest set only because the version is missing or unparseable; the
+  // host may still be an era that reads the older keys, so an explicit false in one of them is a stop the gate names.
+  if (keys === "hooksConfig" && (version === undefined || minorOf(version) === undefined)) {
+    const oldTools = winner(srcs, ["tools", "enableHooks"]);
+    if (oldTools?.value === false) {
+      return `${oldTools.file}: tools.enableHooks is false, which stops hooks on gemini 0.21-0.27, and this gemini's version could not be read to rule those versions out; set it to true or update gemini`;
+    }
+    const oldHooks = winner(srcs, ["hooks", "enabled"]);
+    if (oldHooks?.value === false) {
+      return `${oldHooks.file}: hooks.enabled is false, which stops hooks on gemini 0.24-0.25, and this gemini's version could not be read to rule those versions out; set it to true or update gemini`;
+    }
   }
   for (const s of srcs) {
     const off = hostConfigValueAt(s.doc, ["hooksConfig", "disabled"]);
