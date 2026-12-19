@@ -532,16 +532,25 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
   // every send). The drain sees each message read and each one written.
   const isTTY = process.stdin.isTTY === true;
   const drain = isTTY ? undefined : requestDrain();
-  installExitGuard({ onShutdown: shutdown, isTTY, ...(drain === undefined ? {} : { drain }) });
-  handle = serveStdio(createServer, drain === undefined ? {} : { transport: drainedTransport(drain) });
+  // D-LH1-EXIT-TRIGGER-1 (Loop-H LH-1): a transport error is logged (serveStdio reported it nowhere),
+  // and a transport close fires the guard's trigger - the transport closes itself on an oversize
+  // frame or a stdout error and pauses its input, so stdin `end` would never come.
+  const triggerExit = installExitGuard({ onShutdown: shutdown, isTTY, ...(drain === undefined ? {} : { drain }) });
+  handle = serveStdio(createServer, {
+    onerror: (err) => console.error("context-mode: transport error: " + err.message),
+    ...(drain === undefined ? {} : { transport: drainedTransport(drain, triggerExit) }),
+  });
 
   // §5 step 11: the promise is the server's lifetime.
   await new Promise<void>((resolve) => process.once("exit", () => resolve()));
 }
 
 /** D-1561-EXIT-DRAIN-1: the stdio transport over a copy of stdin that does not end with it (shutdown closes the transport),
- *  telling the drain about every message read and written. */
-function drainedTransport(drain: RequestDrain): StdioServerTransport {
+ *  telling the drain about every message read and written.
+ *  D-LH1-EXIT-TRIGGER-1: serveStdio assigns wire.onclose itself, so the setter interception used for
+ *  onmessage chains it with onClose (the exit guard's trigger): a transport that closes itself -
+ *  oversize frame, stdout error - exits the server instead of wedging it. */
+export function drainedTransport(drain: RequestDrain, onClose?: () => void): StdioServerTransport {
   const { PassThrough } = process.getBuiltinModule("node:stream") as typeof import("node:stream");
   const input = new PassThrough();
   process.stdin.pipe(input, { end: false });
@@ -551,6 +560,16 @@ function drainedTransport(drain: RequestDrain): StdioServerTransport {
     configurable: true,
     get: () => (onmessage === undefined ? undefined : read),
     set: (fn: StdioServerTransport["onmessage"]) => { onmessage = fn; },
+  });
+  let onclose: StdioServerTransport["onclose"];
+  const chainedClose = (): void => {
+    onclose?.();
+    onClose?.();
+  };
+  Object.defineProperty(wire, "onclose", {
+    configurable: true,
+    get: () => chainedClose,
+    set: (fn: StdioServerTransport["onclose"]) => { onclose = fn; },
   });
   const read: NonNullable<StdioServerTransport["onmessage"]> = (message) => {
     drain.read(message);

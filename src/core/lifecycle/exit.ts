@@ -50,12 +50,19 @@ export function requestDrain(): RequestDrain {
   };
 }
 
-export function installExitGuard(opts: { onShutdown: () => void; isTTY: boolean; drain?: RequestDrain }): void {
+export function installExitGuard(opts: { onShutdown: () => void; isTTY: boolean; drain?: RequestDrain }): () => void {
   // §4 step 1: TTY gate (#534, #236). A terminal run never exits on idle.
-  if (opts.isTTY) return;
+  if (opts.isTTY) return () => {};
 
   // §4 steps 2-5: one `end` listener; timers start only after EOF and never hold the loop.
-  process.stdin.once("end", () => {
+  // D-LH1-EXIT-TRIGGER-1 (Loop-H LH-1): the sequence lives in begin(), run once from whichever comes
+  // first - stdin `end`, or the returned trigger. The stdio transport closes itself on an oversize
+  // frame and pauses its input, which backpressures process.stdin so `end` never fires; the entry
+  // wires the transport's onclose to this trigger so that close exits through the same path.
+  let began = false;
+  const begin = (): void => {
+    if (began) return;
+    began = true;
     const sigkillTimer = setTimeout(() => {
       process.kill(process.pid, "SIGKILL");
     }, EXIT_SIGKILL_MS);
@@ -80,5 +87,7 @@ export function installExitGuard(opts: { onShutdown: () => void; isTTY: boolean;
       if (process.stdout.writable) process.stdout.write("", () => stop());
       else stop();
     });
-  });
+  };
+  process.stdin.once("end", begin);
+  return begin;
 }
