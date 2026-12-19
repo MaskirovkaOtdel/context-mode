@@ -23,6 +23,7 @@ import { parseShell } from "../policy/parse.ts";
 import { isOwnFile } from "../policy/own-file.ts";
 import { isScriptCall, isSubagentCall, pickSubagentCase, toolSetForAgentType, type ToolSetSources } from "../policy/subagent.ts";
 import { readUserRules } from "../policy/user-deny.ts";
+import { readExcludeTools } from "../policy/exclude-tools.ts";
 import { resolveProject } from "../project/resolve.ts";
 import { claudeDirOf, homeDirOf } from "../project/config-dir.ts";
 import { isInside } from "../project/contain.ts";
@@ -120,6 +121,15 @@ export async function handleHook(agent: AgentId, raw: unknown, env: NodeJS.Proce
   } catch (err) {
     // D-FU-PS-1 keeps its one stderr line (code first); the decision part is new.
     return fail("project", err, "hooks: no project: " + String((err as { code?: unknown }).code ?? "ERROR") + " " + message(err) + "\n"); // D-HNE-GUARD-1 supersedes D-FU-PS-1: a flooding call is denied, the rest allowed
+  }
+  // D-B1-EXCLUDE-1 (#1562, #1511, #1503): a contextMode.excludeTools name keeps its result whole, the Pi
+  // behaviour (D-R54-PI-META-1) for every host. Pi and OMP set keep in their entry; the shared reader covers
+  // the rest from the host's own settings files. Set before dispatch, so postReplace's keep check is the one
+  // honour point for all 11 hosts; the result is still journaled, never replaced.
+  if (ev.event === "PostToolUse" && ev.result !== undefined && ev.tool !== undefined && ev.result.keep !== true) {
+    try {
+      if (readExcludeTools(project.worktree, agent, env).includes(ev.tool.name)) ev.result.keep = true;
+    } catch { /* a settings read never fails a hook (D-HNE-GUARD-1): the default replace stands */ }
   }
   let decision: Decision;
   const settle: Settle = {};
