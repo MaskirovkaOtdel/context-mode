@@ -215,6 +215,35 @@ export function deleteSourceChunks(raw: DatabaseSync, sourceId: number): number 
   return deleteChunkRows(raw, { sourceId });
 }
 
+// D-REINDEX-SUPERSEDE-1 (E-3): the source identity a re-index supersedes - (worktree, kind, label),
+// exactly the fields ctx_index records on the sources row. For a path input without an explicit
+// `source` the label IS the project-relative path, and for a url input it is the final URL, so the
+// same file or URL re-indexed replaces its previous version; raw content and an explicit `source`
+// label name one logical source by that label, so indexing again under it replaces what it held.
+// A different label, or a different kind under the same label, is a different identity and is
+// never touched. Ids of every stored source with the identity, newest first.
+export function sourcesByIdentity(db: DbHandle, identity: { worktree: string; kind: string; label: string }): number[] {
+  const rows = stmt(db.raw, "SELECT id FROM sources WHERE worktree = :worktree AND kind = :kind AND label = :label ORDER BY id DESC").all(identity) as Array<{ id: number }>;
+  return rows.map((r) => Number(r.id));
+}
+
+// The stored chunk texts of one source, in storage order (rowid order is ord order: ftsInsert
+// writes a source's chunks in one ascending run). The identical-re-index check compares these
+// against a fresh chunkText of the new text, which is deterministic for the same input.
+export function storedChunkTexts(db: DbHandle, sourceId: number): Array<{ body: string; title: string }> {
+  return stmt(db.raw, "SELECT body, title FROM chunks WHERE source_id = ? ORDER BY rowid").all(sourceId) as Array<{ body: string; title: string }>;
+}
+
+// One source leaves the store whole: chunks (porter + trigram + line units, via deleteChunkRows)
+// and the sources row itself, in one write. The event journal is NOT touched - supersede changes
+// what search returns for a label, never the history of what was indexed.
+export function deleteSource(db: DbHandle, sourceId: number): void {
+  withWrite(db, (h) => {
+    deleteChunkRows(h.raw, { sourceId });
+    h.raw.prepare("DELETE FROM sources WHERE id = ?").run(sourceId);
+  });
+}
+
 // D-M1-T8-1: each whitespace-separated word becomes one FTS5 string ("" doubles a quote) with a
 // prefix star, words joined by implicit AND. FTS5 operators in user text stay plain words.
 function toMatch(q: string): string {

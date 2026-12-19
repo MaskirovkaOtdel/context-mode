@@ -1,7 +1,7 @@
 // impl/00 §4 indexText, kept apart from tools/index.ts so the hook and run.mjs bundles do not load
 // ctx_index's fetch path (node:http) or zod at startup (GS6 hook budget; DEVIATIONS D-M3-R-1).
 import type { Chunk, DbHandle, ProjectContext, SourceKind } from "../contracts/types.ts";
-import { ftsInsert } from "../store/fts.ts";
+import { deleteSource, ftsInsert, sourcesByIdentity, storedChunkTexts } from "../store/fts.ts";
 import { chunkText } from "./chunk.ts";
 
 export type ChunkKind = "md" | "html" | "text";
@@ -29,4 +29,33 @@ export function storeText(db: DbHandle, project: ProjectContext, sessionId: stri
 /** impl/00 §4: chunk `text` and store it as one `content` source; the hook and tools-exec path. */
 export function indexText(db: DbHandle, ctx: ProjectContext, sessionId: string, source: string, text: string, kind: ChunkKind, chunks?: Chunk[]): { sourceId: number; chunks: number } {
   return storeText(db, ctx, sessionId, "content", source, text, kind, chunks);
+}
+
+/**
+ * D-REINDEX-SUPERSEDE-1 (E-3): storeText for ctx_index, where storing is a RE-index of a source
+ * identity (see sourcesByIdentity in store/fts.ts for the identity rule per input kind). The new
+ * version replaces every older source with the same identity, so a label-filtered search returns
+ * the current version only and stale text stops answering as current. A byte-identical re-index
+ * (same chunk list as the newest stored version) writes nothing and returns the existing source,
+ * so refreshing an unchanged file does not grow the store. The new source is inserted BEFORE the
+ * old ones are deleted, so a failed insert leaves the previous version searchable. Only content
+ * rows are removed; the journal row of each index call stays, as does every other identity.
+ * Captures that are not re-indexes (ctx_execute output, hook spool, doctor report) keep plain
+ * storeText/indexText: each of those is a new event, not a new version of a named source.
+ */
+export function storeTextSuperseding(db: DbHandle, project: ProjectContext, sessionId: string, sourceKind: SourceKind, label: string, text: string, kind: ChunkKind, chunks: Chunk[] = chunkText(text, kind)): { sourceId: number; chunks: number } {
+  const prior = sourcesByIdentity(db, { worktree: project.worktree, kind: sourceKind, label });
+  if (prior.length > 0) {
+    const stored = storedChunkTexts(db, prior[0]);
+    const identical = stored.length === chunks.length && stored.every((c, i) => c.body === chunks[i].text && c.title === (chunks[i].title ?? ""));
+    if (identical) {
+      // The current version already holds this exact text: drop only staler duplicates of the
+      // identity (a pre-supersede store can hold several) and keep the existing source and handle.
+      for (const id of prior.slice(1)) deleteSource(db, id);
+      return { sourceId: prior[0], chunks: chunks.length };
+    }
+  }
+  const stored = storeText(db, project, sessionId, sourceKind, label, text, kind, chunks);
+  for (const id of prior) deleteSource(db, id);
+  return stored;
 }
