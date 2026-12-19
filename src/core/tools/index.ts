@@ -57,6 +57,41 @@ function kindOfType(contentType: string): ChunkKind {
   return TYPE_KIND[media] ?? "text";
 }
 
+// D-FETCH-CHARSET-1: the charset a content-type header declares ("text/html; charset=windows-1253"),
+// or undefined when it declares none.
+function charsetOfType(contentType: string): string | undefined {
+  for (const part of contentType.split(";").slice(1)) {
+    const eq = part.indexOf("=");
+    if (eq < 0 || part.slice(0, eq).trim().toLowerCase() !== "charset") continue;
+    const value = part.slice(eq + 1).trim().replace(/^"|"$/g, "");
+    return value === "" ? undefined : value;
+  }
+  return undefined;
+}
+
+// D-FETCH-CHARSET-1: the charset an HTML page declares in its head, for pages whose header names
+// none: <meta charset="..."> or the http-equiv content-type form. Only the first bytes are scanned
+// (the HTML standard's prescan window), read as latin1 so byte values survive untouched.
+const META_PRESCAN_BYTES = 2048;
+function charsetOfMeta(body: Buffer): string | undefined {
+  const head = body.subarray(0, META_PRESCAN_BYTES).toString("latin1");
+  const m = /<meta\s[^>]*?charset\s*=\s*["']?\s*([a-zA-Z0-9._-]+)/i.exec(head);
+  return m?.[1];
+}
+
+// D-FETCH-CHARSET-1: a fetched body is decoded by the charset it declares - the header first, an
+// HTML page's <meta> next, UTF-8 last. Decoding as UTF-8 unconditionally stored every byte >= 0x80
+// of a single-byte-charset page as U+FFFD: indexed under a success reply, searchable by nothing.
+// An unknown label falls back to UTF-8 rather than failing the fetch.
+function decodeFetched(body: Buffer, contentType: string, kind: ChunkKind): string {
+  const label = charsetOfType(contentType) ?? (kind === "html" ? charsetOfMeta(body) : undefined) ?? "utf-8";
+  try {
+    return new TextDecoder(label).decode(body);
+  } catch {
+    return body.toString("utf8");
+  }
+}
+
 // A file that is not valid UTF-8 is binary: it is skipped, not an error (impl/05 §3 step 2).
 function readUtf8(absPath: string): string | undefined {
   try {
@@ -113,9 +148,10 @@ async function itemsOf(input: CtxIndexInput, ctx: ToolContext): Promise<{ items:
   // 00 §5.2 step 3 / Q8: the handler runs under cancel and EXEC_TIMEOUT_MS, so a server that never
   // answers ends as FETCH_FAILED, not a hung call. AbortSignal.timeout does not hold the event loop.
   const res = await safeFetch(input.url ?? "", AbortSignal.any([ctx.signal, AbortSignal.timeout(EXEC_TIMEOUT_MS)]));
-  const text = res.body.toString("utf8");
+  const kind = kindOfType(res.contentType);
+  const text = decodeFetched(res.body, res.contentType, kind);
   const label = res.finalUrl;
-  return { items: [{ sourceKind: "url", label, kind: kindOfType(res.contentType), read: () => text, base: label }], from: label };
+  return { items: [{ sourceKind: "url", label, kind, read: () => text, base: label }], from: label };
 }
 
 async function handler(input: CtxIndexInput, ctx: ToolContext): Promise<ToolReply> {

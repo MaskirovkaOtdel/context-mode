@@ -11,6 +11,8 @@ import { BlockList, isIP } from "node:net";
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import { connect as tlsConnect } from "node:tls";
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
+import type { Readable, Transform } from "node:stream";
 import { D1_PACKAGE_FILE, FETCH_MAX_HOPS } from "../contracts/constants.ts";
 import { CtxError } from "../contracts/errors.ts";
 import { ownBundleDir } from "../ops/bundle-dir.ts";
@@ -85,7 +87,10 @@ function baseHeaders(): Readonly<Record<string, string>> {
     } catch {
       // no package.json next to the bundle: the dev tree
     }
-    namedHeaders = Object.freeze({ "user-agent": "context-mode/" + version + " (+" + UA_HOME + ")", accept: "*/*" });
+    // D-FETCH-ENCODING-1: the encodings readBody can decode are named explicitly, so a server or an
+    // intermediary never has to guess; an encoding outside this list on the response is a fetch
+    // failure there, not a silently garbled body.
+    namedHeaders = Object.freeze({ "user-agent": "context-mode/" + version + " (+" + UA_HOME + ")", accept: "*/*", "accept-encoding": "gzip, deflate, br" });
   }
   return namedHeaders;
 }
@@ -323,11 +328,39 @@ function request(u: URL, conn: Target, proxy: Proxy | undefined, signal: AbortSi
   });
 }
 
+// D-FETCH-ENCODING-1: one decoder per content-coding; undefined for a coding this build cannot
+// decode. "identity" never reaches here (filtered by readBody).
+function decoderFor(coding: string): Transform | undefined {
+  if (coding === "gzip" || coding === "x-gzip") return createGunzip();
+  if (coding === "deflate") return createInflate();
+  if (coding === "br") return createBrotliDecompress();
+  return undefined;
+}
+
 function readBody(res: http.IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const parts: Buffer[] = [];
-    res.on("data", (b: Buffer) => parts.push(b));
-    res.on("end", () => resolve(Buffer.concat(parts)));
+    // D-FETCH-ENCODING-1: the body is collected AFTER content-decoding, in this same reader (no
+    // parallel path): codings were applied in the order the header lists, so they come off in
+    // reverse. An undecodable coding or a corrupt compressed stream rejects as FETCH_FAILED - the
+    // caller never sees compressed bytes dressed as page text.
+    let source: Readable = res;
+    const encoding = res.headers["content-encoding"];
+    if (encoding !== undefined) {
+      const codings = encoding.split(",").map((c) => c.trim().toLowerCase()).filter((c) => c !== "" && c !== "identity");
+      for (const coding of codings.reverse()) {
+        const decoder = decoderFor(coding);
+        if (decoder === undefined) {
+          res.resume();
+          reject(fail("ERR_UNSUPPORTED_CONTENT_ENCODING"));
+          return;
+        }
+        decoder.on("error", (err) => reject(fail(causeCode(err))));
+        source = source.pipe(decoder);
+      }
+    }
+    source.on("data", (b: Buffer) => parts.push(b));
+    source.on("end", () => resolve(Buffer.concat(parts)));
     res.on("error", (err) => reject(fail(causeCode(err))));
     res.on("aborted", () => reject(fail("ECONNRESET")));
   });
