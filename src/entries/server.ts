@@ -201,7 +201,7 @@ const CC_SHORT_ID_MOD = 10n ** 12n;
 const CC_SHORT_ID_DIGITS = 12;
 const scratchpads = new Map<string, string>();
 
-function scratchpadOf(meta: Record<string, unknown> | undefined, env: NodeJS.ProcessEnv): string | undefined {
+export function scratchpadOf(meta: Record<string, unknown> | undefined, env: NodeJS.ProcessEnv): string | undefined {
   const uid = process.getuid?.();
   const envKey = HOST_SESSION_ENV[CC_AGENT];
   const sid = metaString(meta, CC_SESSION_META) ?? (envKey === undefined ? undefined : env[envKey]);
