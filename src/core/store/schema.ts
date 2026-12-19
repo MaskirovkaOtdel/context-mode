@@ -179,15 +179,18 @@ export const DDL_V11: string = `
 CREATE INDEX IF NOT EXISTS idx_events_worktree_seq ON events(worktree, seq, session_id, kind);
 `;
 
-// Ascending by version; step N brings the DB from N-1 to N. `indexesRows`: the step builds an index over the rows already
-// in events, so its cost grows with the table (D-1457-HOOK-DEFER-3: 28-32 s on a 113k-row store). An open inside a hook or
-// a ctx_* tool call (in OpenCode and Pi that is the host's own thread, D-1457-INPROC-DEFER-4) stops before such a step;
-// D-1457-AFTER-REPLY-1 runs it after the reply on a worker thread (store/deferred.ts); a plain open runs it in place.
+// Ascending by version; step N brings the DB from N-1 to N. `indexesRows`: the step's cost grows with the rows already
+// stored - steps 10/11 build an index over the events rows (D-1457-HOOK-DEFER-3: 28-32 s on a 113k-row store), and steps
+// 3/4 are the same class over the chunks rows: step 3 rebuilds the chunks FTS table and step 4 copies every chunk into
+// the trigram table (measured 6.7 s in-call on a 20k-row v2 store, inside a ~5 s hook budget, re-paid on every open
+// until a plain open ran first). An open inside a hook or a ctx_* tool call (in OpenCode and Pi that is the host's own
+// thread, D-1457-INPROC-DEFER-4) stops before such a step; D-1457-AFTER-REPLY-1 runs it after the reply on a worker
+// thread (store/deferred.ts); a plain open runs it in place.
 const MIGRATIONS: ReadonlyArray<{ version: number; sql: string; indexesRows?: true }> = [
   { version: 1, sql: DDL },
   { version: 2, sql: DDL_V2 },
-  { version: 3, sql: DDL_V3 },
-  { version: 4, sql: DDL_V4 },
+  { version: 3, sql: DDL_V3, indexesRows: true },
+  { version: 4, sql: DDL_V4, indexesRows: true },
   { version: 5, sql: DDL_V5 },
   { version: 6, sql: DDL_V6 },
   { version: 7, sql: DDL_V7 },
@@ -203,7 +206,8 @@ export function stepsAfter(version: number): Array<{ version: number; sql: strin
 }
 
 /** The version this open brings the DB to: SCHEMA_VERSION, or inside a call the version before the first pending step
- *  that indexes the existing rows. Every read works on that version: an index only makes a read faster. */
+ *  whose cost grows with the stored rows. The steps above that version are left for the after-reply build
+ *  (stepsAfter/markPending); a plain open runs them all in place. */
 function targetVersion(fromVersion: number, inCall: boolean): number {
   if (!inCall) return SCHEMA_VERSION;
   let to = fromVersion;

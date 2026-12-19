@@ -120,7 +120,9 @@ describe("LF-S5: the FTS rebuild steps (3, 4) defer for in-call/hook opens like 
       const deadline = Date.now() + DEFERRED_STEP_DELAY_MS + 4 * DB_TIMEOUT_MS;
       let at = 0;
       while (Date.now() < deadline) {
-        const ro = new DatabaseSync(project.dbPath, { readOnly: true });
+        // timeout: the seed store is not in WAL mode yet (no step ran on it), so a poll
+        // during the build's transaction waits out the write lock instead of throwing.
+        const ro = new DatabaseSync(project.dbPath, { readOnly: true, timeout: DB_TIMEOUT_MS });
         try {
           at = version(ro);
         } finally {
