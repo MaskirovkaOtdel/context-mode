@@ -1046,6 +1046,65 @@ describe("PRD-v2 section 8: stage 1 (concurrent)", { concurrency: CONC }, () => 
         }
       });
 
+      test("ftsQuery finds 1-2 character CJK terms inside a CJK run, not only at its start (D-CJK-1)", async () => {
+        const { db, root, project } = await freshDb("cjk1");
+        try {
+          const text = "数据库管理系统设计指南。本系统支持中文检索与全文索引。東京の天気は晴れです。";
+          ftsInsert(db, src({ sessionId: "s1", worktree: project.worktree }), [{ ord: 0, text, bytes: Buffer.byteLength(text) }]);
+          // Mid-run words of 1-2 characters: unicode61 holds the whole run as one token, the porter
+          // match is prefix-only and the trigram match drops words under 3 characters, so on the base
+          // every one of these returns [] for text that is present verbatim.
+          for (const q of ["管理", "系统", "检索", "天気", "晴"]) {
+            const hits = ftsQuery(db, q, "session", project, "s1", 10, 0);
+            assert.equal(hits.length, 1, q);
+            assert.equal(hits[0].sourceId, 1, q);
+          }
+          // The paths that already worked keep working: token start, and 3+ characters via trigram.
+          assert.equal(ftsQuery(db, "東京", "session", project, "s1", 10, 0).length, 1);
+          assert.equal(ftsQuery(db, "数据库", "session", project, "s1", 10, 0).length, 1);
+          assert.equal(ftsQuery(db, "据库管", "session", project, "s1", 10, 0).length, 1);
+          // A short CJK term that is not in the text stays a miss (the fallback is an exact substring scan).
+          assert.deepEqual(ftsQuery(db, "校长", "session", project, "s1", 10, 0), []);
+          // Scope and source filters bind the fallback as they bind the FTS lists.
+          assert.deepEqual(ftsQuery(db, "管理", "session", project, "s2", 10, 0), []);
+          assert.deepEqual(ftsQuery(db, "管理", "session", project, "s1", 10, 0, "other.txt"), []);
+        } finally {
+          closeDb(db);
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
+
+      test("highlight windows on a CJK term inside a run, so the snippet holds the searched term (D-CJK-1)", () => {
+        const filler = "これはテストの文章です。検索とは関係のない内容が続きます。";
+        const paras = [];
+        for (let i = 0; i < 12; i++) paras.push(filler);
+        paras.push("最後の段落には全文索引の説明があります。");
+        const row = paras.join("\n\n");
+        const out = highlight(row, "全文索引", 800);
+        assert.ok(out.includes("全文索引"), out);
+      });
+
+      test("ftsQuery Latin behaviour is unchanged beside CJK text: diacritics fold and identifier parts match", async () => {
+        const { db, root, project } = await freshDb("cjk2");
+        try {
+          ftsInsert(db, src({ sessionId: "s1", worktree: project.worktree, label: "lat.txt" }), [
+            { ord: 0, text: "le déploiement du système, func_data.message_handler calls createConnection", bytes: 74 },
+          ]);
+          ftsInsert(db, src({ sessionId: "s1", worktree: project.worktree, label: "cjk.txt" }), [
+            { ord: 0, text: "数据库管理系统设计指南", bytes: 33 },
+          ]);
+          assert.equal(ftsQuery(db, "deploiement", "session", project, "s1", 10, 0).length, 1);
+          assert.equal(ftsQuery(db, "système", "session", project, "s1", 10, 0).length, 1);
+          assert.equal(ftsQuery(db, "handler", "session", project, "s1", 10, 0).length, 1);
+          assert.equal(ftsQuery(db, "Connection", "session", project, "s1", 10, 0).length, 1);
+          // A Latin word absent from both chunks is not pulled in by the CJK fallback.
+          assert.deepEqual(ftsQuery(db, "absentword", "session", project, "s1", 10, 0), []);
+        } finally {
+          closeDb(db);
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
+
       test("ftsQuery treats FTS5 operators in the query as plain words, never a syntax error (D-M1-T8-1)", async () => {
         const { db, root, project } = await freshDb("7".repeat(16));
         try {
