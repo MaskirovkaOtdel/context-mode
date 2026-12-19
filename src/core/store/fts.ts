@@ -13,7 +13,7 @@ import { withWrite } from "./db.ts";
 import { noteBet } from "./lost-bet.ts";
 import { FTS_TOKENIZE } from "./schema.ts";
 import { buildSnippet, snippetTerms } from "./snippet.ts";
-import { blankTokens } from "./words.ts";
+import { blankTokens, isCjkChar } from "./words.ts";
 
 // The DB owns sources.id (AUTOINCREMENT, D-M1-4, D-M2-1).
 const INSERT_SOURCE = `
@@ -273,6 +273,43 @@ function trigramMatch(q: string): string {
   return [...parts].map((w) => `"${w.replaceAll('"', '""')}"`).join(" OR ");
 }
 
+// D-CJK-1: a CJK word of 1-2 characters has no FTS path at all. unicode61 holds a whole CJK run as one
+// token, so the porter match reaches the word only at a run start, and the trigram match drops words
+// under 3 characters (FTS5 trigram cannot match a shorter phrase). Two-character words are the common
+// word shape in Chinese and Japanese, so the fallback is a bounded exact-substring scan (instr) over
+// the chunks in scope, fused with the trigram list below. It runs only for such words (at most
+// CJK_SCAN_MAX of them), so every other query keeps the two FTS lists exactly as before.
+const CJK_SCAN_MAX = 8;
+function shortCjkWords(q: string): string[] {
+  const words = blankTokens(q);
+  const kept = words.filter((w) => !STOPWORDS.has(w.toLowerCase()));
+  const src = kept.length > 0 ? kept : words;
+  const out: string[] = [];
+  for (const w of src) {
+    const cps = [...w];
+    if (cps.length < 1 || cps.length > 2) continue;
+    if (!cps.every((ch) => isCjkChar(ch.codePointAt(0) as number))) continue;
+    if (!out.includes(w)) out.push(w);
+    if (out.length >= CJK_SCAN_MAX) break;
+  }
+  return out;
+}
+
+// D-CJK-1: the scan's rank rows, same scope and source filters as TRI_RANK, newest source first.
+function cjkScanSql(n: number): string {
+  const any = Array.from({ length: n }, (_, i) => `(instr(c.body, :w${i}) > 0 OR instr(c.title, :w${i}) > 0)`).join(" OR ");
+  return `
+SELECT c.rowid AS rid, c.source_id AS source_id, c.session_id AS session_id, c.worktree AS worktree, c.ord AS ord
+FROM chunks c JOIN sources s ON s.id = c.source_id
+WHERE (${any})
+  AND (:scope <> 'session' OR c.session_id = :session_id)
+  AND (:scope <> 'worktree' OR c.worktree = :worktree)
+  AND (:source IS NULL OR s.label = :source)
+  AND (:ids IS NULL OR s.id IN (SELECT value FROM json_each(:ids)))
+  ${NOT_RAW}
+ORDER BY c.source_id DESC, c.ord ASC`;
+}
+
 // Levenshtein distance with a cut-off: returns max + 1 when the distance is over max.
 // a and b are strings or code-point arrays (typoTerms passes an array only for a word with a letter outside the BMP).
 function editDistance(a: string | readonly string[], b: string | readonly string[], max: number): number {
@@ -409,7 +446,15 @@ export function ftsQuery(
     if (fixed !== null) pList = porter(fixed);
   }
   const tm = trigramMatch(q);
-  const tList = tm === "" ? [] : (stmt(db.raw, TRI_RANK).all({ ...filter, match: tm }) as unknown as RankRow[]);
+  const tList: RankRow[] = tm === "" ? [] : (stmt(db.raw, TRI_RANK).all({ ...filter, match: tm }) as unknown as RankRow[]);
+  // D-CJK-1: short CJK words ride the trigram list into the fusion (a row the scan repeats only gains
+  // the second list's RRF share, as a row on both FTS lists does).
+  const cjk = shortCjkWords(q);
+  if (cjk.length > 0) {
+    const args: Record<string, string> = {};
+    cjk.forEach((w, i) => { args["w" + i] = w; });
+    tList.push(...(stmt(db.raw, cjkScanSql(cjk.length)).all({ ...filter, ...args }) as unknown as RankRow[]));
+  }
 
   // D-SEARCH-4: Reciprocal Rank Fusion (k = RRF_K) of the porter and trigram lists, inside the
   // session/worktree tiers; AND matches (full) stay first. Ties: better porter rank, newer source, ord.

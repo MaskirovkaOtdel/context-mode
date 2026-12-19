@@ -155,6 +155,32 @@ export function isWordChar(cp: number): boolean {
   return false;
 }
 
+// D-CJK-1: the CJK blocks (Han, Hiragana, Katakana, Hangul, Bopomofo and their extensions, plus the
+// iteration marks). unicode61 holds a run of these as ONE token with no segmentation, so the search and
+// snippet paths treat them apart from every other letter: a short CJK word can sit anywhere in a run.
+const CJK_RANGES: readonly number[] = Object.freeze([
+  0x1100, 0x11ff, 0x3005, 0x3007, 0x3031, 0x3035, 0x3038, 0x303c, 0x3041, 0x3096, 0x309d, 0x309f,
+  0x30a1, 0x30fa, 0x30fc, 0x30ff, 0x3105, 0x312f, 0x31a0, 0x31bf, 0x31f0, 0x31ff, 0x3400, 0x4dbf,
+  0x4e00, 0x9fff, 0xa960, 0xa97c, 0xac00, 0xd7a3, 0xd7b0, 0xd7fb, 0xf900, 0xfaff, 0xff66, 0xff9d,
+  0x20000, 0x2a6df, 0x2a700, 0x2b81d, 0x2b820, 0x2cead, 0x2ceb0, 0x2ebe0, 0x2ebf0, 0x2ee5d,
+  0x2f800, 0x2fa1d, 0x30000, 0x3134a, 0x31350, 0x33479,
+]);
+
+/** A code point of a CJK block (D-CJK-1). */
+export function isCjkChar(cp: number): boolean {
+  let lo = 0;
+  let hi = CJK_RANGES.length / 2 - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const first = CJK_RANGES[2 * mid] as number;
+    const last = CJK_RANGES[2 * mid + 1] as number;
+    if (cp < first) hi = mid - 1;
+    else if (cp > last) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
 /** NUL or a character of the JS whitespace set (the same set as \s). */
 export function isBlank(cp: number): boolean {
   if (cp === 0 || cp === 0x20 || (cp >= 0x09 && cp <= 0x0d)) return true;

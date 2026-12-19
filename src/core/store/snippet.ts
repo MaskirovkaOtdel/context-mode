@@ -10,6 +10,7 @@
 // A single line over the budget (no line break to cut at) is the only place a line is cut: at a space
 // when one is near, else at a code-point boundary.
 import { SNIPPET_CODE_MAX_BYTES } from "../contracts/constants.ts";
+import { isCjkChar } from "./words.ts";
 
 const K1 = 1.2; // BM25 tf saturation (Robertson/Zaragoza standard value)
 const B = 0.75; // BM25 length normalisation (standard value)
@@ -150,7 +151,16 @@ export function buildSnippet(
   const find = (t: Term): number[] => {
     const out: number[] = [];
     if (t.text === "") return out;
+    // D-CJK-1: a CJK term has no token starts inside a run (unicode61 never segments one), so the
+    // token-start rule below would give it no position at all and the window would open at the head
+    // of the chunk, away from the match. Every occurrence of an all-CJK term is a position; every
+    // other term keeps the token-start rule unchanged.
+    const cjk = [...t.text].every((ch) => isCjkChar(ch.codePointAt(0) as number));
     for (let p = hay.indexOf(t.text); p >= 0 && out.length < MAX_POSITIONS; p = hay.indexOf(t.text, p + 1)) {
+      if (cjk) {
+        out.push(p);
+        continue;
+      }
       const prev = p === 0 ? 32 : row.charCodeAt(p - 1);
       if (!isAlnum(prev) || (isLowerOrDigit(prev) && isUpper(row.charCodeAt(p)))) out.push(p);
     }
