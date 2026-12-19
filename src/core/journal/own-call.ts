@@ -7,7 +7,7 @@ import type { DbHandle, ProjectContext, ToolContext, ToolReply } from "../contra
 import { DOCTOR_TOOL_NAME, UPGRADE_TOOL_NAME } from "../contracts/constants.ts";
 import { closeDb, openDb } from "../store/db.ts";
 import { retentionPlan } from "../store/cleanup.ts";
-import { buildAfterReply, markRetention, settled } from "../store/deferred.ts";
+import { buildAfterReply, hasPending, markRetention, settled } from "../store/deferred.ts";
 import { resolveConfigDir } from "../project/config-dir.ts";
 import { appendEvent, ownCallRow } from "./append.ts";
 import { reportDetached } from "../hooks/fallback.ts";
@@ -42,8 +42,10 @@ export function ownJournal(): OwnJournal {
       // (entries/server.ts openOwn). Without it a store written only through the in-process entries got the
       // deferred schema steps but no row retention at all. The plan's deletes run on the buildAfterReply
       // worker below, never on the host thread. A failed plan is retried on the next call and never costs
-      // the row: retention is opportunistic, the journal append is not.
-      if (!planned.has(db.path)) {
+      // the row: retention is opportunistic, the journal append is not. While a schema step is still
+      // pending for the path the plan waits for a later call: the step's build must keep every row it
+      // migrates (the #1457 contract), and retention starts once the store is current.
+      if (!planned.has(db.path) && !hasPending(db.path)) {
         try {
           const plan = retentionPlan(resolveConfigDir(process.env), project.projectKey);
           if (plan !== undefined) markRetention(db.path, plan);

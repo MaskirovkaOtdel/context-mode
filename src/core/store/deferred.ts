@@ -70,6 +70,11 @@ export function markPending(path: string, version: number): void {
   pending.set(path, version);
 }
 
+/** Whether `path` still waits for its deferred schema step (the in-process journal reads this, D-1424-RETENTION-1). */
+export function hasPending(path: string): boolean {
+  return pending.has(path);
+}
+
 /** D-1524-RETENTION-SET-1: the server's first open of `path` planned this retention; it runs after a reply. */
 export function markRetention(path: string, statements: RetentionStatement[]): void {
   retention.set(path, statements);
