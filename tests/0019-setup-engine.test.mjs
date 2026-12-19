@@ -2004,6 +2004,50 @@ exit 0`);
     });
   }
 
+  // B3 (Deep Audit Lane B, 2026-12-19): HOST_BROKEN covered only 6 of the CLI-installed hosts - claude and pi were
+  // missing, though both launch through the same npm shim shape as codex/qwen/gemini: when the entry file is gone,
+  // Node prints "Cannot find module" before the host runs. A claude or pi in that state produced a plain FAIL with
+  // no host-broken match, so its fix fell through to the setup loop (B2). Each now says SKIPPED with its own
+  // reinstall line (D-SETUP-HOST-BROKEN-1), nothing written. Claude's entry is @anthropic-ai/claude-code's cli.js
+  // (the fake uses the npm layout fakeClaude builds, so hostBin sees the real host); pi's is
+  // @earendil-works/pi-coding-agent/dist/cli.js.
+  test("[B3] setup and doctor: a claude whose npm entry file is gone is SKIPPED with npm install -g @anthropic-ai/claude-code@latest and claude's own line, nothing written (D-SETUP-HOST-BROKEN-1)", SKIP_SH_1413, async (t) => {
+    const s = sandbox(t);
+    const f = path.join(s.root, "claude.crash");
+    writeFileSync(f, CJS_NO_ENTRY("\n", "/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js", "v24.20.0") + "\n");
+    fakeClaude(s.root, s.bin, `cat "${f}" >&2\nexit 1`);
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["claude-code"], runId: "r" });
+    const a = res.agents[0];
+    assert.equal(a.status, "SKIPPED", JSON.stringify(a, null, 2));
+    assert.equal(a.rolledBack, undefined, JSON.stringify(a, null, 2));
+    assert.ok(a.reason.startsWith("host broken: run npm install -g @anthropic-ai/claude-code@latest"), a.reason);
+    assert.ok(a.reason.includes("Cannot find module '/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js'"), `the reason holds claude's own cause line: ${a.reason}`);
+    assert.equal(a.fix, undefined, `no setup fix line for a host that cannot start: ${a.fix}`);
+    assert.equal(res.exitCode, 0);
+    assert.equal(existsSync(path.join(s.home, ".claude")), false, "nothing written for a host that cannot start");
+    const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["claude-code"] });
+    assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
+    assert.ok(doc.agents[0].reason.startsWith("host broken: run npm install -g @anthropic-ai/claude-code@latest"), doc.agents[0].reason);
+  });
+
+  test("[B3] setup and doctor: a pi whose npm entry file is gone is SKIPPED with npm install -g @earendil-works/pi-coding-agent@latest and pi's own line, nothing written (D-SETUP-HOST-BROKEN-1)", SKIP_SH_1413, async (t) => {
+    const s = sandbox(t);
+    const log = path.join(s.root, "pi.log");
+    crashBin(s, "pi", log, CJS_NO_ENTRY("\n", "/usr/local/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js", "v24.20.0"));
+    const res = await runSetup({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["pi"], runId: "r" });
+    const a = res.agents[0];
+    assert.equal(a.status, "SKIPPED", JSON.stringify(a, null, 2));
+    assert.equal(a.rolledBack, undefined, JSON.stringify(a, null, 2));
+    assert.ok(a.reason.startsWith("host broken: run npm install -g @earendil-works/pi-coding-agent@latest"), a.reason);
+    assert.ok(a.reason.includes("Cannot find module '/usr/local/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js'"), `the reason holds pi's own cause line: ${a.reason}`);
+    assert.equal(a.fix, undefined, `no setup fix line for a host that cannot start: ${a.fix}`);
+    assert.equal(res.exitCode, 0);
+    assert.equal(existsSync(path.join(s.home, ".pi")), false, "nothing written for a host that cannot start");
+    const doc = await runDoctor({ home: s.home, pkgDir: s.pkgDir, env: s.env, agents: ["pi"] });
+    assert.equal(doc.agents[0].status, "SKIPPED", JSON.stringify(doc.agents[0], null, 2));
+    assert.ok(doc.agents[0].reason.startsWith("host broken: run npm install -g @earendil-works/pi-coding-agent@latest"), doc.agents[0].reason);
+  });
+
   // D-COPILOT-PRIVATE-DIR-1 (#1432): Copilot CLI refuses a storage dir that group or others can write ("The storage
   // directory is writable by group or other users ..."), and makes ~/.copilot itself with mode 700. The VS Code hook file
   // and the shared skills dir live under ~/.copilot (ADR-0020), so setup makes that dir the same private way, under any
