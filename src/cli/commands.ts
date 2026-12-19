@@ -16,6 +16,7 @@ import { dataRootOf, homeDirOf } from "../core/project/config-dir.ts";
 import { formUrl } from "../core/ops/doctor-issue.ts";
 import { formatError } from "../core/contracts/errors.ts";
 import { nodeTooOld } from "../core/hooks/fallback.ts";
+import { bundleVersion, compareVersions } from "../core/ops/doctor-env.ts";
 import { buildRegistry, detectAgents, LOCK_HELD, printPlan, printText, runDoctor, runRemove, runSetup } from "../setup/index.ts";
 import type { AgentResult, SetupContext, SetupResult } from "../setup/index.ts";
 import { HELP, parseFlags, UsageError, type Command, type Flags } from "./args.ts";
@@ -369,6 +370,10 @@ function channelOf(version: string): string {
 
 async function upgrade(ui: Ui): Promise<number> {
   const { f } = ui;
+  // LF-S3: the same NODE_TOO_OLD gate setup (line above) and doctor run, at the START of upgrade - before
+  // the confirm, the dry-run print and above all before `npm i -g` replaces the working install. Without
+  // it, on an old Node the gate fired only inside the child setup, after the swap had already happened.
+  if (nodeTooOld(process.version)) { err(`context-mode: ${formatError("NODE_TOO_OLD", { v: process.version, file: process.execPath })}`); return EXIT_FAIL; }
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
   const spec = `context-mode@${f.tag ?? channelOf(ui.env.version)}`; // --tag is checked against TAG_RE in args.ts
   const install = `npm i -g ${spec}`;
@@ -383,6 +388,15 @@ async function upgrade(ui: Ui): Promise<number> {
     if (!ok) return EXIT_OK;
   }
   const shell = process.platform === "win32";
+  const root = `${spawnSync(npm, ["root", "-g"], { env: ui.ctx.env, encoding: "utf8", shell, windowsHide: true }).stdout ?? ""}`.trim();
+  const pkgDir = path.join(root, "context-mode");
+  // LF-S4: record the version being replaced BEFORE npm runs. The global install's own package.json is
+  // the version npm is about to replace; the running version is the fallback when that copy cannot be
+  // read (first install, unreadable root). The readback after the install is judged against this record,
+  // and the record is the reinstall target if the install lands wrong - no automatic rollback.
+  const prev = (root ? bundleVersion(pkgDir) : undefined) ?? ui.env.version;
+  const back = `npm i -g context-mode@${prev}`;
+  progress(ui, `upgrading from context-mode ${prev}`);
   progress(ui, `running ${install}`);
   const r = spawnSync(npm, ["i", "-g", spec], { env: ui.ctx.env, encoding: "utf8", shell, windowsHide: true });
   if (r.status !== 0) {
@@ -390,11 +404,29 @@ async function upgrade(ui: Ui): Promise<number> {
     err(`FAIL upgrade: ${install} exited ${r.status ?? "?"}${why ? `: ${why}` : ""}. Fix: ${install}`);
     return EXIT_FAIL;
   }
-  const root = `${spawnSync(npm, ["root", "-g"], { env: ui.ctx.env, encoding: "utf8", shell, windowsHide: true }).stdout ?? ""}`.trim();
-  const cli = path.join(root, "context-mode", "cli.mjs");
+  const cli = path.join(pkgDir, "cli.mjs");
   if (!root || !existsSync(cli)) {
     err(`FAIL upgrade: ${cli} not found after ${install}. Fix: ${install}`);
     return EXIT_FAIL;
+  }
+  // LF-S4: verify the result by reading the installed version back (bundleVersion, the read doctor D1
+  // trusts) instead of trusting the cli.mjs existence check above. An unreadable or older version means
+  // the install did not land as asked - a lagging mirror serving a stale "latest" downgrades silently
+  // otherwise, and the older binary then meets newer stores as SCHEMA_STALE.
+  const now = bundleVersion(pkgDir);
+  if (now === undefined) {
+    err(`FAIL upgrade: could not read the installed version back from ${path.join(pkgDir, "package.json")} after ${install}; the version it replaced was ${prev}, and it was not restored automatically. Fix: ${back}`);
+    return EXIT_FAIL;
+  }
+  const cmp = compareVersions(now, prev);
+  if (cmp === null || cmp < 0) {
+    err(`FAIL upgrade: ${install} installed context-mode ${now}, older than the ${prev} it replaced; the previous version was not restored automatically. Fix: ${back}`);
+    return EXIT_FAIL;
+  }
+  if (cmp === 0) {
+    err(`upgrade: ${install} did not advance context-mode: still ${now}, the same as the previous version ${prev}. If that is not the version you expected, reinstall the previous one with: ${back}`);
+  } else {
+    progress(ui, `installed context-mode ${now} (was ${prev})`);
   }
   progress(ui, `running context-mode ${repairArgs.join(" ")}`);
   const c = spawnSync(process.execPath, [cli, ...repairArgs], { env: ui.ctx.env, stdio: "inherit", windowsHide: true });
