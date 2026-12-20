@@ -1064,6 +1064,7 @@ export const GEMINI_CLI_HOME_ENV = "GEMINI_CLI_HOME"; // D-R38-GEMINI-HOME-1: ge
 export const KIRO_HOME_ENV = "KIRO_HOME"; // D-WIN-KIRO-HOME-1: Kiro CLI V3 global dir override (hooks/, settings/mcp.json, skills/, agents/); default ~/.kiro
 export const OPENCODE_CONFIG_DIR_ENV = "OPENCODE_CONFIG_DIR"; // D-WIN-OPENCODE-DIR-1: OpenCode custom config dir (opencode.json, skills/)
 export const APPDATA_ENV = "APPDATA"; // D-WIN-VSCODE-MCP-1: Windows roaming app data; VS Code keeps its user dir under it
+export const VSCODE_USER_DIR_ENV = "VSCODE_USER_DIR"; // #1541 D-1541-VSCODE-DARWIN-1: darwin-only override naming the VS Code User dir itself (Insiders / VSCodium / --user-data-dir); win32/linux keep their APPDATA/XDG rules
 export const VSCODE_USER_DIR_SEGMENTS = Object.freeze(["Code", "User"] as const); // D-WIN-VSCODE-MCP-1: <app data>/Code/User/{mcp.json,settings.json}
 export const XDG_CONFIG_HOME_ENV = "XDG_CONFIG_HOME"; // D-WIN-OPENCODE-DIR-1: OpenCode takes its global dir from xdg-basedir: $XDG_CONFIG_HOME/opencode, else ~/.config/opencode
 export const XDG_CACHE_HOME_ENV = "XDG_CACHE_HOME"; // D-1494-OC119-BARE-NATIVE-1: OpenCode keeps its package cache in $XDG_CACHE_HOME/opencode, else ~/.cache/opencode
