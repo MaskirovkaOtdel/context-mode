@@ -130,16 +130,29 @@ function hostPidSession(agent: AgentId | undefined, projectOf: () => ProjectCont
 const CODEX_SANDBOX_STATE_META = "codex/sandbox-state-meta";
 const FILE_URL_PREFIX = "file:";
 
-function workspaceFromMeta(meta: Record<string, unknown> | undefined): string | undefined {
-  const state = meta?.[CODEX_SANDBOX_STATE_META];
-  const cwd = typeof state === "object" && state !== null ? (state as Record<string, unknown>).sandboxCwd : undefined;
-  if (typeof cwd !== "string" || cwd === "") return undefined;
-  if (!cwd.startsWith(FILE_URL_PREFIX)) return cwd;
+// D-1567-GENERIC-CWD-1 (#1567): a host that keeps ONE shared server child for many projects cannot name its
+// per-call workspace through the Codex key. DeepSeek Harness (dsh) sends the session's working dir as the plain
+// string _meta["dsh/cwd"] on every tools/call (@deepseek-ai/dsh-mcp-client), so honour that key first - a host
+// that sends an explicit per-call cwd means it for this call - with the same normalisation as the Codex value.
+// A neutral key name stays the maintainer's call (the issue's "or a neutral host/cwd"); no host sends one today.
+const DSH_CWD_META = "dsh/cwd";
+
+function metaCwd(value: unknown): string | undefined {
+  if (typeof value !== "string" || value === "") return undefined;
+  if (!value.startsWith(FILE_URL_PREFIX)) return value;
   try {
-    return fileURLToPath(cwd);
+    return fileURLToPath(value);
   } catch {
     return undefined;
   }
+}
+
+function workspaceFromMeta(meta: Record<string, unknown> | undefined): string | undefined {
+  const hinted = metaCwd(meta?.[DSH_CWD_META]);
+  if (hinted !== undefined) return hinted;
+  const state = meta?.[CODEX_SANDBOX_STATE_META];
+  const cwd = typeof state === "object" && state !== null ? (state as Record<string, unknown>).sandboxCwd : undefined;
+  return metaCwd(cwd);
 }
 
 // D-1398-HOST-ROOTS-1 (#1398): the folders the host granted this call besides the project, so ctx_index and
