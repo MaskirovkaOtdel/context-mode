@@ -904,6 +904,19 @@ describe("ADR-0007: VS Code user dir", { concurrency: CONC }, () => {
     assert.equal(vscodeUserDirOf({ XDG_CONFIG_HOME: "/x", APPDATA: "/y" }, "/Users/jo", "darwin"), "/Users/jo/Library/Application Support/Code/User");
   });
 
+  // #1541 D-1541-VSCODE-DARWIN-1: darwin alone read no env var, so Insiders / VSCodium / --user-data-dir installs
+  // could not be pointed at their real User dir. $VSCODE_USER_DIR (the full User dir itself) wins on darwin only.
+  test("vscodeUserDirOf darwin: $VSCODE_USER_DIR wins verbatim (Insiders / custom user-data-dir), empty is unset", () => {
+    assert.equal(vscodeUserDirOf({ VSCODE_USER_DIR: "/Users/jo/Library/Application Support/Code - Insiders/User" }, "/Users/jo", "darwin"), "/Users/jo/Library/Application Support/Code - Insiders/User");
+    assert.equal(vscodeUserDirOf({ VSCODE_USER_DIR: "/custom/profile/User" }, "/Users/jo", "darwin"), "/custom/profile/User");
+    assert.equal(vscodeUserDirOf({ VSCODE_USER_DIR: "" }, "/Users/jo", "darwin"), "/Users/jo/Library/Application Support/Code/User");
+  });
+
+  test("vscodeUserDirOf win32/linux: $VSCODE_USER_DIR does not apply (platform rules unchanged)", () => {
+    assert.equal(vscodeUserDirOf({ VSCODE_USER_DIR: "/custom/profile/User", APPDATA: "D:\\Roam ing" }, WIN_HOME, "win32"), "D:\\Roam ing\\Code\\User");
+    assert.equal(vscodeUserDirOf({ VSCODE_USER_DIR: "/custom/profile/User", XDG_CONFIG_HOME: "/cfg dir" }, "/home/jo", "linux"), "/cfg dir/Code/User");
+  });
+
   test("vscodeUserDirOf linux: $XDG_CONFIG_HOME/Code/User, else <home>/.config/Code/User, empty is unset", () => {
     assert.equal(vscodeUserDirOf({ XDG_CONFIG_HOME: "/cfg dir" }, "/home/jo", "linux"), "/cfg dir/Code/User");
     assert.equal(vscodeUserDirOf({}, "/home/jo", "linux"), "/home/jo/.config/Code/User");
