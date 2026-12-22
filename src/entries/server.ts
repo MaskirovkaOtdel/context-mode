@@ -34,12 +34,18 @@ import { isEntry } from "./is-entry.ts";
 export { INSTRUCTIONS };
 
 // §5 step 1a-1d. Re-run per call (Assumption A3); no clientInfo read.
-function resolveAgent(argv: readonly string[], env: NodeJS.ProcessEnv): AgentId | undefined {
+// LH-5: the resolution re-runs per call, but the unknown-value line is reported once per value per
+// process - a long session with a stale --agent no longer pays one stderr line per tool call.
+const reportedUnknownAgents = new Set<string>();
+export function resolveAgent(argv: readonly string[], env: NodeJS.ProcessEnv): AgentId | undefined {
   let afterFlag = false;
   for (const arg of argv) {
     if (afterFlag) {
       const known = AGENT_IDS.find((a) => a === arg);
-      if (known === undefined) console.error("context-mode: unknown --agent " + arg);
+      if (known === undefined && !reportedUnknownAgents.has(arg)) {
+        reportedUnknownAgents.add(arg);
+        console.error("context-mode: unknown --agent " + arg);
+      }
       return known;
     }
     afterFlag = arg === "--agent";
