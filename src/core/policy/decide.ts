@@ -389,8 +389,19 @@ function shellDump(ev: CanonicalHookEvent, cmds: SimpleCommand[], row: AdapterRo
     const d = dumpTarget(name, c.args);
     if (d === null) continue;
     if (d.bounded) { verdict = ALLOW; continue; }
-    const abs = resolve(dir, d.file);
-    const big = bigDeny(ev, row, dir, d.file, fileSize(abs), root);
+    // One file is the common case; several operands dump their sum, so the sizes add up and the
+    // deny names the largest operand with the combined size.
+    let total = 0;
+    let largest: string | undefined;
+    let largestSize = 0;
+    for (const f of d.files) {
+      const s = fileSize(resolve(dir, f));
+      if (s < 0) continue;
+      total += s;
+      if (s > largestSize) { largest = f; largestSize = s; }
+    }
+    if (largest === undefined) continue;
+    const big = bigDeny(ev, row, dir, largest, d.files.length === 1 ? largestSize : total, root);
     if (big !== null) return big;
   }
   return verdict;
@@ -433,8 +444,9 @@ function sedScript(script: string): "range" | "all" | null {
   return range ? "range" : null;
 }
 
-/** D-M3-E4-7: exactly one file operand; the bound comes from the command's own flags. */
-function dumpTarget(name: string, args: readonly string[]): { file: string; bounded: boolean } | null {
+/** D-M3-E4-7: the file operands (one is the common case); the bound comes from the command's own flags.
+ *  A "-" operand reads stdin, whose size no stat can know, so the command is not a sized dump. */
+export function dumpTarget(name: string, args: readonly string[]): { files: string[]; bounded: boolean } | null {
   const files: string[] = [];
   let bounded = false;
   let quietSed = false;
@@ -460,5 +472,5 @@ function dumpTarget(name: string, args: readonly string[]): { file: string; boun
   if (name === JQ_COMMAND) {
     if (files.shift() !== JQ_WHITELIST.identity) return null;
   }
-  return files.length === 1 && files[0] !== OPT ? { file: files[0], bounded } : null;
+  return files.length >= 1 && !files.includes(OPT) ? { files, bounded } : null;
 }
