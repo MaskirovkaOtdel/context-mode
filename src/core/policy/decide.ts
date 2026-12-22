@@ -412,9 +412,13 @@ const allDigits = (s: string): boolean => s !== "" && [...s].every((ch) => ch >=
 /** head/tail count in any form: -n N, -nN, -cN, --lines=N, --bytes=N, -N. Returns the words to skip and whether the count
  *  bounds the output, or null. #1517 D-1517-BYTE-COUNT-1: a byte count bounds it only as an unsigned integer <= OUTPUT_CAP
  *  (`head -c 500000`, `tail -c +1`, `head -c -1` print the whole file); a line count bounds it as before. */
-function countFlag(a: string, next: string | undefined): { skip: number; bounded: boolean } | null {
-  const bounds = (flag: string, n: string | undefined): boolean =>
-    !has(DUMP_BYTE_FLAGS, flag) || (n !== undefined && allDigits(n) && Number(n) <= OUTPUT_CAP);
+export function countFlag(a: string, next: string | undefined): { skip: number; bounded: boolean } | null {
+  const bounds = (flag: string, n: string | undefined): boolean => {
+    // A +N value is a start offset, not a count: `tail -n +1` prints from line 1, the whole file. The byte
+    // flags already fell out of the digit check below; the line flags took any value as a bound.
+    if (n !== undefined && n.startsWith("+")) return false;
+    return !has(DUMP_BYTE_FLAGS, flag) || (n !== undefined && allDigits(n) && Number(n) <= OUTPUT_CAP);
+  };
   if (has(DUMP_COUNT_FLAGS, a)) return { skip: 1, bounded: bounds(a, next) };
   for (const f of DUMP_COUNT_FLAGS) {
     const at = f.startsWith(LONG_OPT) ? f + OPT_VALUE : f;
