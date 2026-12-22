@@ -373,6 +373,46 @@ export function dequote(word: string): string {
   return out;
 }
 
+const IFS_BRACED = "${IFS}";
+const IFS_PLAIN = "$IFS";
+
+/** Split a raw word at each UNQUOTED `$IFS` / `${IFS}`: the shell expands IFS to its separator
+ *  characters and field-splits there, so `rm${IFS}-rf${IFS}/x` runs as three words while a glued
+ *  reading hides the command behind one token (and baseName then keeps only the last segment).
+ *  A quoted or escaped IFS is literal text and never splits. Empty pieces drop, as field
+ *  splitting drops them. */
+export function splitIfs(word: string): string[] {
+  const parts: string[] = [];
+  let cur = "";
+  let i = 0;
+  const n = word.length;
+  let quote: "'" | "\"" | null = null;
+  const cut = (): void => { if (cur !== "") parts.push(cur); cur = ""; };
+  while (i < n) {
+    const c = word.charAt(i);
+    if (quote === "'") {
+      cur += c;
+      if (c === "'") quote = null;
+      i++;
+      continue;
+    }
+    if (c === "\\" && i + 1 < n) { cur += word.slice(i, i + 2); i += ESCAPED; continue; }
+    if (quote === "\"") {
+      cur += c;
+      if (c === "\"") quote = null;
+      i++;
+      continue;
+    }
+    if (c === "'" || c === "\"") { quote = c; cur += c; i++; continue; }
+    if (word.startsWith(IFS_BRACED, i)) { cut(); i += IFS_BRACED.length; continue; }
+    if (word.startsWith(IFS_PLAIN, i)) { cut(); i += IFS_PLAIN.length; continue; }
+    cur += c;
+    i++;
+  }
+  cut();
+  return parts.length > 0 ? parts : [word];
+}
+
 /** Top-level `$( )`, backtick, `<( )` and `>( )` bodies in `text`, outside single quotes; `$(( ))` is skipped. */
 export function substitutions(text: string): Substitution[] {
   const st: State = { s: text, n: text.length, end: "complete" };

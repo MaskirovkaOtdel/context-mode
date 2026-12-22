@@ -5,7 +5,7 @@
 // parseShell never throws.
 import { JQ_WHITELIST, MAX_NEST_DEPTH, OUTPUT_CAP } from "../contracts/constants.ts";
 import type { ParseErrorConstruct, ParseResult, SimpleCommand, Token } from "../contracts/types.ts";
-import { dequote, isAssignment, scan, substitutions } from "./lexer.ts";
+import { dequote, isAssignment, scan, splitIfs, substitutions } from "./lexer.ts";
 
 const SEPARATORS: readonly string[] = [";", "&", "&&", "||"];
 const PIPES: readonly string[] = ["|", "|&"];
@@ -312,8 +312,10 @@ function simple(p: Ctx): El {
   const raw = p.src.slice(p.toks[first].start, p.toks[p.i - 1].end);
   if (words.length === 0) return { cmds: carrier(raw), simple: null };
   const text = (t: Token): string => (t.kind === "word" ? dequote(t.text) : t.text);
-  const argv0 = baseName(text(words[0]));
-  const args = words.slice(1).map(text);
+  // An unquoted $IFS splits the word it sits in (splitIfs), so the words are flattened before argv.
+  const flat = words.flatMap((t) => (t.kind === "word" ? splitIfs(t.text).map(dequote) : [text(t)]));
+  const argv0 = baseName(flat[0]);
+  const args = flat.slice(1);
   const cmd: SimpleCommand = { argv0, args, redirectsToFile: toFile || writesFile(argv0, args), endsInBoundedSink: false, raw };
   return { cmds: [cmd], simple: cmd };
 }
