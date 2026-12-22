@@ -19,21 +19,38 @@ export interface RequestDrain {
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
 export function requestDrain(): RequestDrain {
-  const open = new Set<unknown>();
+  // Counts, not a set: two in-flight requests may share one id (LH-3) and each is owed its own reply.
+  const open = new Map<unknown, number>();
   let waiting: (() => void) | undefined;
-  const settle = (id: unknown): void => {
-    open.delete(id);
+  const bump = (id: unknown, by: number): void => {
+    const n = (open.get(id) ?? 0) + by;
+    if (n <= 0) open.delete(id);
+    else open.set(id, n);
     if (waiting !== undefined && open.size === 0) waiting();
   };
+  const readOne = (m: unknown): void => {
+    if (Array.isArray(m)) {
+      for (const el of m) readOne(el); // a batch frame is its elements (LH-3)
+      return;
+    }
+    if (!isObj(m) || typeof m.method !== "string") return;
+    if (m.method.startsWith("notifications/")) {
+      // A notification is never answered, even when the frame carries an id (LH-4).
+      if (m.method === CANCELLED && isObj(m.params)) bump(m.params.requestId, -1);
+      return;
+    }
+    if ("id" in m) bump(m.id, 1);
+  };
+  const sentOne = (m: unknown): void => {
+    if (Array.isArray(m)) {
+      for (const el of m) sentOne(el);
+      return;
+    }
+    if (isObj(m) && !("method" in m) && "id" in m) bump(m.id, -1);
+  };
   return {
-    read(m) {
-      if (!isObj(m) || typeof m.method !== "string") return;
-      if ("id" in m) open.add(m.id);
-      else if (m.method === CANCELLED && isObj(m.params)) settle(m.params.requestId);
-    },
-    sent(m) {
-      if (isObj(m) && !("method" in m) && "id" in m) settle(m.id);
-    },
+    read: readOne,
+    sent: sentOne,
     whenIdle(done) {
       if (open.size === 0) return done();
       let fired = false;
