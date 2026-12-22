@@ -25,10 +25,6 @@ packages/*/dist/
 tmp.*/
 *.db
 package-lock.json
-hooks/session-extract.bundle.mjs
-hooks/session-snapshot.bundle.mjs
-hooks/session-db.bundle.mjs
-hooks/security.bundle.mjs
 gh-cli-cache/
 tasks/
 .playwright-mcp/
@@ -46,12 +42,6 @@ context-mode-guidance-*/
 # helps contributors during local dev. Untracked → can't regress.
 # Copy .mcp.json.example to .mcp.json for local dev.
 .mcp.json
-# Exception: the GitHub Copilot CLI plugin bundle ships its OWN .mcp.json (a
-# Copilot plugin discovers MCP from a `.mcp.json` in its root — real marketplace
-# plugins do the same). It is the plugin's config, NOT the repo-root dev file the
-# rule above guards, so un-ignore exactly this one path. It pins
-# CONTEXT_MODE_PLATFORM=copilot-cli so the server self-identifies as Copilot.
-!configs/copilot-cli/.mcp.json
 .claude-worktrees/
 .vibetree/
 .cw/
