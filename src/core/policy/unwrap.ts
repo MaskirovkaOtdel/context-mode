@@ -32,6 +32,7 @@ const WRAPPERS: Readonly<Record<string, Wrapper>> = Object.freeze({
   noglob: { valueShorts: NONE, valueLongs: [], assignments: false, duration: false, refuseShorts: NONE, subcommands: [] },
 });
 const SHELLS: readonly string[] = ["bash", "sh", "zsh"]; // D-CDX-CAT-1: Codex runs the cmd as zsh -lc on macOS
+const EVAL = "eval"; // the shell joins eval's words with spaces and runs the result as shell
 const SCRIPT_FLAG = "c";
 const SHELL_LABEL_SUFFIX = " -c";
 const SHELL_VALUE_OPTS: readonly string[] = ["-o", "+o", "-O", "+O"];
@@ -127,6 +128,18 @@ function expand(c: SimpleCommand, outer: readonly string[], depth: number, out: 
         spliced.redirectsToFile = inner.redirectsToFile || toFile;
         spliced.endsInBoundedSink = inner.endsInBoundedSink || c.endsInBoundedSink;
         expand(spliced, [...by, name + SHELL_LABEL_SUFFIX], depth + 1, out);
+      }
+      return;
+    }
+    if (name === EVAL) {
+      const script = args.join(" ");
+      const r = script !== "" && depth < MAX_NEST_DEPTH ? parseShell(script) : null;
+      if (r === null || !r.ok) break;
+      for (const inner of r.commands) {
+        const spliced = inherit(inner, c);
+        spliced.redirectsToFile = inner.redirectsToFile || toFile;
+        spliced.endsInBoundedSink = inner.endsInBoundedSink || c.endsInBoundedSink;
+        expand(spliced, [...by, EVAL], depth + 1, out);
       }
       return;
     }
