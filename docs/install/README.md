@@ -70,6 +70,16 @@ Run it again at any time. A second run changes nothing (checked in [Verified](#v
 
 Exit codes: 0 success, 1 a check or step failed, 2 usage error or an answer is needed with no TTY, 130 Ctrl-C.
 
+### Environment variables
+
+These apply on every agent, wherever the host lets you set environment for the server and hooks:
+
+| Variable | Use |
+|---|---|
+| `CONTEXT_MODE_DATA_DIR` | The data root (store, hook log, reports, setup backups) instead of `~/.context-mode`. A relative path or one starting with `~` is read under your home folder, so the server, the hooks and the CLI share it. Set one folder per profile to keep profiles' data apart. |
+| `CONTEXT_MODE_REQUIRE_SECURITY` | Set to `1` to fail closed on permissions: when your deny/ask policy file exists but cannot be read, calls are denied instead of allowed with a warning. Unset, an unreadable policy file warns and the built-in rules still apply. |
+| `CTX_MCP_HINT_EVERY` | A positive whole number: how often the routing hint is repeated in tool results (default every 10 calls). |
+
 ## Agents
 
 Each page gives one command, what setup changes, how to check it, how to remove it, known limits and what was checked. To do it by hand, run `context-mode setup --print <id>`: it prints the exact step, with your paths filled in.
