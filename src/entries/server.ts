@@ -21,6 +21,7 @@ import { installExitGuard, requestDrain, type RequestDrain } from "../core/lifec
 import { resolveConfigDir } from "../core/project/config-dir.ts";
 import { resolveProject, resolveProjectFrom } from "../core/project/resolve.ts";
 import { unsupportedHostOf } from "../core/ops/unsupported-host.ts";
+import { ownVersion } from "../core/ops/bundle-dir.ts";
 import { retentionPlan, sweepDeadProjects } from "../core/store/cleanup.ts";
 import { closeDb, openDb } from "../core/store/db.ts";
 import { readHostSession } from "../core/store/host-session.ts";
@@ -498,7 +499,7 @@ export async function startServer(argv: string[], env: NodeJS.ProcessEnv): Promi
   // and server/discover (2026-07-28) answer from the same INSTRUCTIONS bytes (ADR-0007 d3, GS9).
   function createServer(): McpServer {
     const server = new McpServer(
-      { name: SERVER_KEY, version: "dev" }, // DEVIATIONS: no version constant in contracts yet
+      { name: SERVER_KEY, version: ownVersion() ?? "dev" }, // LH-6: the installed version from the bundle's package.json; "dev" only in a dev tree
       {
         instructions: INSTRUCTIONS,
         capabilities: { experimental: { [CODEX_SANDBOX_STATE_META]: {} } },

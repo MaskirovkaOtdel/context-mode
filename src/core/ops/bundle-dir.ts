@@ -2,10 +2,10 @@
 // The server and hook run as `node <bundle>/server.mjs`, so process.argv[1] names the bundle. An in-process plugin
 // (OpenCode, Pi) runs inside the host: argv[1] is the host's own script, under the Bun-compiled OpenCode binary
 // "B:/~BUN/root/...". There the module's own file (<pkg>/opencode/plugin.js, loaded from OpenCode's npm cache) names it.
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SERVER_ENTRY_FILE } from "../contracts/constants.ts";
+import { D1_PACKAGE_FILE, SERVER_ENTRY_FILE } from "../contracts/constants.ts";
 
 /** The bundle dir: argv[1]'s dir when it holds server.mjs, else the nearest dir above `moduleFile` that holds it,
  *  else argv[1]'s dir (the dev tree, where no server.mjs is built). */
@@ -22,6 +22,17 @@ export function bundleDirOf(argv1: string, moduleFile: string): string {
 }
 
 let memo: { argv1: string; dir: string } | undefined;
+
+/** The installed version from this bundle's package.json (the same source ctx_doctor's D1 row reads,
+ *  doctor-env's bundleVersion); undefined in a dev tree or when the file carries no version string. */
+export function ownVersion(): string | undefined {
+  try {
+    const v: unknown = JSON.parse(readFileSync(join(ownBundleDir(), D1_PACKAGE_FILE), "utf8")).version;
+    return typeof v === "string" && v !== "" ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** bundleDirOf for this process, kept per argv[1] (tests set argv[1] to a fake bundle). */
 export function ownBundleDir(): string {
