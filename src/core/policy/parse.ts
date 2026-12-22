@@ -46,7 +46,7 @@ const HEAD_BYTES_LONG = "--bytes";
 const GREP_COUNT_SHORT = "c";
 const GREP_COUNT_LONG = "--count";
 
-interface Ctx { toks: Token[]; src: string; bodies: Set<number>; i: number; depth: number; err: ParseErrorConstruct | null; }
+interface Ctx { toks: Token[]; src: string; bodies: Set<number>; fed: Set<SimpleCommand>; i: number; depth: number; err: ParseErrorConstruct | null; }
 interface El { cmds: SimpleCommand[]; simple: SimpleCommand | null; }
 
 const EMPTY = (): El => ({ cmds: [], simple: null });
@@ -384,12 +384,37 @@ function pipeline(p: Ctx): SimpleCommand[] {
   return all;
 }
 
+const STDIN_SHELLS: readonly string[] = ["sh", "bash", "zsh", "dash"];
+
+/** A heredoc body token: its text minus the delimiter line that ends it. */
+function heredocText(tokenText: string): string {
+  const trimmed = tokenText.endsWith("\n") ? tokenText.slice(0, tokenText.length - 1) : tokenText;
+  const cut = trimmed.lastIndexOf("\n");
+  return cut < 0 ? "" : trimmed.slice(0, cut + 1);
+}
+
+/** A shell with no -c string reads its program from stdin, so a heredoc fed to it IS shell code:
+ *  parse the body and append its commands (untagged - their stdout is the shell's own stdout).
+ *  Any other command's heredoc is data and stays uninspected, as before. */
+function attachHeredoc(p: Ctx, out: SimpleCommand[]): void {
+  let target: SimpleCommand | undefined;
+  for (let k = out.length - 1; k >= 0; k--) {
+    if (!p.fed.has(out[k])) { target = out[k]; break; }
+  }
+  if (target === undefined) return;
+  if (!STDIN_SHELLS.includes(target.argv0.toLowerCase())) return;
+  if (target.args.some((a) => a.startsWith("-") && !a.startsWith("--") && a.includes("c"))) return; // a -c string, not stdin
+  const inner = parseShell(heredocText(p.toks[p.i].text));
+  if (!inner.ok) return;
+  for (const c of inner.commands) { p.fed.add(c); out.push(c); }
+}
+
 /** pipeline_list: stops at ")" / ";;" (left for the caller) or at a stop word in command position. */
 function list(p: Ctx, stop: readonly string[]): SimpleCommand[] {
   const out: SimpleCommand[] = [];
   while (p.i < p.toks.length && p.err === null) {
     const t = p.toks[p.i];
-    if (p.bodies.has(p.i)) { p.i++; continue; }
+    if (p.bodies.has(p.i)) { attachHeredoc(p, out); p.i++; continue; }
     if (t.kind === "op") {
       if (t.text === SUBSHELL_CLOSE || t.text === CASE_BREAK) return out;
       if (t.text !== SUBSHELL_OPEN) { p.i++; continue; }
@@ -408,7 +433,7 @@ export function parseShell(cmd: string): ParseResult {
   if (s.end === "unterminated-quote") return { ok: false, construct: "unterminated-quote" };
   if (s.end === "unterminated-heredoc") return { ok: false, construct: "unterminated-heredoc" };
   if (s.end === "too-deep") return { ok: false, construct: "nesting-too-deep" };
-  const p: Ctx = { toks: s.tokens, src: cmd, bodies: new Set(s.heredocBodies), i: 0, depth: 0, err: null };
+  const p: Ctx = { toks: s.tokens, src: cmd, bodies: new Set(s.heredocBodies), fed: new Set(), i: 0, depth: 0, err: null };
   const commands: SimpleCommand[] = [];
   while (p.i < p.toks.length && p.err === null) {
     append(commands, list(p, NO_STOP));
