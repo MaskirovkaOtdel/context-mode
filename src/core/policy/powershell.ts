@@ -312,14 +312,19 @@ function walk(script: string, cwd: string, depth: number, found: string[]): void
     }
     const inner = depth < MAX_NEST_DEPTH ? nestedScript(name, head.words) : null;
     if (inner !== null) { walk(inner, dir, depth + 1, found); continue; }
-    if (head.toFile || head.chained) continue;
-    const d = psDump(head.words);
-    if (d === null || d.bounded) continue;
-    let shown = true;
-    for (let k = 1; k < stages.length; k++) {
-      if (stages[k].toFile || !PASS_THROUGH.includes(cmdName(stages[k].words[0] ?? ""))) { shown = false; break; }
+    // A dump in any stage reaches stdout when every stage after it passes through: a read command
+    // ignores its pipeline input, so `Write-Output x | Get-Content f` prints f like the head form.
+    for (let s = 0; s < stages.length; s++) {
+      const st = stages[s];
+      if (st.toFile || st.chained) continue;
+      const d = psDump(st.words);
+      if (d === null || d.bounded) continue;
+      let shown = true;
+      for (let k = s + 1; k < stages.length; k++) {
+        if (stages[k].toFile || !PASS_THROUGH.includes(cmdName(stages[k].words[0] ?? ""))) { shown = false; break; }
+      }
+      if (shown) found.push(resolve(dir, d.file));
     }
-    if (shown) found.push(resolve(dir, d.file));
   }
 }
 
