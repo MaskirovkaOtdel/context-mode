@@ -3,7 +3,7 @@
 // calls only, D-M7-RR-1), Read and shell dump. No hints (D-M7-RR-2). ADR-0008, DECISIONS-r8 (Read deny), DECISIONS-r9 E1-E5. DEVIATIONS D-M3-E4-1..10. No regex, nothing cut.
 // Never returns "replace" (PostToolUse only). Subagent case B/C is applied by hooks/dispatch.ts (D-M3-E4-1).
 // D-CI-PERF-3: node:fs through getBuiltinModule; a static ESM import of node:fs also loads fs/promises, readline and streams.
-const { statSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
+const { realpathSync, statSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
 import { resolve } from "node:path";
 import {
   BUILD_COMMANDS, CURL_COMMANDS, CURL_DUMP_HEADER_FLAG, CURL_SILENT_FLAGS, CURL_VERBOSE_FLAGS,
@@ -129,7 +129,20 @@ function readPaths(input: Record<string, unknown>): string[] {
 
 function userDenyHit(canonical: string, input: Record<string, unknown>, cwd: string, rules: string[]): string | null {
   if (rules.length === 0) return null;
-  const readRule = (p: string): string | null => matchesAnyDenyPattern(resolve(cwd, p), rules, { tool: READ, projectDir: cwd });
+  const readRule = (p: string): string | null => {
+    const abs = resolve(cwd, p);
+    const hit = matchesAnyDenyPattern(abs, rules, { tool: READ, projectDir: cwd });
+    if (hit !== null) return hit;
+    // A rule names the file it protects; a symlink inside the project that points at it must not
+    // launder the path. Match the resolved target too when it differs (a missing target keeps
+    // the lexical verdict).
+    try {
+      const real = realpathSync(abs);
+      return real === abs ? null : matchesAnyDenyPattern(real, rules, { tool: READ, projectDir: cwd });
+    } catch {
+      return null;
+    }
+  };
   if (canonical === BASH) {
     const cmd = str(input.command);
     return cmd === undefined ? null : matchesAnyDenyPattern(cmd, rules);
