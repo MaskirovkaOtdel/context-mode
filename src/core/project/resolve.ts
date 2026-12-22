@@ -4,7 +4,7 @@
 // then the hook payload cwd, then process.cwd(). Every other host: its one source; missing -> NO_PROJECT.
 // D-CI-PERF-3: node:fs through getBuiltinModule; a static ESM import of node:fs also loads fs/promises, readline and streams.
 const { existsSync, readFileSync, realpathSync, statSync } = process.getBuiltinModule("node:fs") as typeof import("node:fs");
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
 import type { AgentId } from "../contracts/agents.ts";
 import {
   DB_FILE_NAME, GIT_COMMONDIR_FILE, GIT_DIR_NAME, GIT_HEAD_FILE, GIT_WORKTREE_LINE_PREFIX, GITDIR_FILE_PREFIX,
@@ -150,14 +150,18 @@ function git(dir: string, args: string[]): string[] {
 // D-M2-R7-1: a registered worktree outside that dir (git worktree add /elsewhere) is inside too:
 // the root is the deepest dir holding the repo's parent and every registered worktree, so
 // ctx_execute_file accepts what ctx_batch runs in, from every session of the project.
-function containmentRootOf(dir: string, commonDir: string): string {
+export function containmentRootOf(dir: string, commonDir: string): string {
   const repoDir = basename(commonDir) === GIT_DIR_NAME ? dirname(commonDir) : commonDir;
   const worktrees = git(dir, ["worktree", "list", "--porcelain"])
     .filter((l) => l.startsWith(GIT_WORKTREE_LINE_PREFIX))
     .map((l) => l.slice(GIT_WORKTREE_LINE_PREFIX.length));
   // #1625 D-1625-CROSS-DRIVE-ROOT-1: this session's own worktree first, so a repo or worktree on another drive never
   // takes the root off the drive that holds it.
-  return commonRoot([dir, dirname(repoDir), ...worktrees]);
+  const root = commonRoot([dir, dirname(repoDir), ...worktrees]);
+  // A worktree registered in a disjoint tree on the same volume collapses the common prefix to the
+  // volume root, which would make every path on the volume "inside" the project. Fall back to this
+  // session's own dir: the far worktree's files take the ranged-read route instead of opening whole.
+  return root === parse(dir).root ? dir : root;
 }
 
 /** impl/00 §4: resolve the project of this call from the agent's one named project source. */
